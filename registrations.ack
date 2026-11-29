@@ -113,8 +113,8 @@ a4ad1446c418 submitted
 7dfacdea2903 watching
 9fcde6fc9195 submitted
 348c80057df5 submitted
-d878261de47c watching
-1bbb505d6223 watching
+d878261de47c submitted
+1bbb505d6223 submitted
 32bc3f62681b watching
 d6cd6159258b queued
 75f085d4881e watching
