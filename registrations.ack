@@ -132,8 +132,8 @@ b9c24c3c91e8 queued
 f17f05ec8453 queued
 fb89b22acf7f watching
 c6de6c83fe98 watching
-5e2f354f8f03 watching
-b09fbd52d797 watching
+5e2f354f8f03 submitted
+b09fbd52d797 submitted
 f9f6f5193d3c watching
 1b77324a4caa submitted
 5da579357536 submitted
