@@ -244,7 +244,8 @@ export async function cap(campaign) { // public API; paused or exhausted campaig
   const r = await fetch(`${ORIGIN}/api/campaign/campaigns/${campaign}`, { headers: { 'user-agent': UA } });
   const { data } = await r.json().catch(() => ({}));
   if (!data) throw new Error(`campaign ${campaign}: HTTP ${r.status}, no data`);
-  if (data.status !== 'active') return 0;
+  // 2026-11-29: worm d2f9dcd2 stayed status=active after the brand closed submissions; publishing into it lost clips.
+  if (data.status !== 'active' || (data.submissionsClosedAt && Date.parse(data.submissionsClosedAt) <= Date.now())) return 0;
   return data.configuration?.maxSubmissionsPerUser ?? null;
 }
 
@@ -864,8 +865,10 @@ async function submitClip(queue, state, now, io, vid, campaign, since) {
   const rec = (state[vid] ??= { campaign });
   if (res.stage === 'submitted') { rec.submitted = iso(Date.now()); delete rec.error; if (res.note) rec.note = res.note; if (res.receipt) rec.whop_receipt = res.receipt; }
   else { rec.error = `${res.stage}: ${res.error || ''}`.trim(); if (['unauthorized', 'blocked'].includes(res.stage)) io.fatal.push(`${vid}: ${rec.error}`); }
+  // Brand closed submissions: no retry can succeed, so stop retrying and stop failing the run (2026-11-29 worm).
+  if (res.stage === 'refused' && /SUBMISSIONS_ON_HOLD/.test(res.error || '')) { rec.submission_terminal = 'campaign closed submissions'; io.log(`${vid}: campaign closed submissions; not retried`); }
   // Auto-submit of a public monitor / unregistered clip failed: hard fail (exit 1) so it is emailed while there is time.
-  if (res.stage !== 'submitted' && (queue[vid]?.mode === 'monitor' || (!queue[vid] && rec.unmapped_public_at))) {
+  else if (res.stage !== 'submitted' && (queue[vid]?.mode === 'monitor' || (!queue[vid] && rec.unmapped_public_at))) {
     if (await dead(campaign, state, io)) deadWarn(io, vid, campaign, 'auto-submit failed for public clip');
     else io.fatal.push(`PUBLIC-UNSUBMITTED ${vid}: auto-submit failed (${res.stage})`);
   }

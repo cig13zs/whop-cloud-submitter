@@ -35,7 +35,7 @@ globalThis.fetch = async (url, opt = {}) => {
     const id = url.split('/').pop();
     if (campaignStatus[id]?.missing) return json({ success: false }, 404);
     if (campaignStatus[id]?.broken) return json({ success: false });
-    return json({ data: { status: campaignStatus[id]?.status || 'active', configuration: campaignStatus[id]?.cap ? { maxSubmissionsPerUser: campaignStatus[id].cap } : {} } });
+    return json({ data: { status: campaignStatus[id]?.status || 'active', submissionsClosedAt: campaignStatus[id]?.closed, configuration: campaignStatus[id]?.cap ? { maxSubmissionsPerUser: campaignStatus[id].cap } : {} } });
   }
   if (url.includes('oauth2.googleapis.com/token')) {
     const rt = new URLSearchParams(opt.body).get('refresh_token');
@@ -854,9 +854,9 @@ await test('feed backstop: an unqueued Charisma Tape upload public 5 min ago is 
 });
 
 await test('cap: a campaign at maxSubmissionsPerUser, or paused, keeps its clips private', async () => {
-  campaignStatus = { capped: { cap: 1 }, paused: { status: 'paused' } };
+  campaignStatus = { capped: { cap: 1 }, paused: { status: 'paused' }, closed: { closed: '2026-01-01T00:00:00Z' } };
   const state = { a: { campaign: 'capped', submitted: '2026-10-01T00:00:00Z' } };
-  const r = await run({ b: { campaign: 'capped', at: '2026-10-01 11:59', channel: 'UCx' }, c: { campaign: 'paused', at: '2026-10-01 11:58', channel: 'UCx2' } }, state);
+  const r = await run({ b: { campaign: 'capped', at: '2026-10-01 11:59', channel: 'UCx' }, c: { campaign: 'paused', at: '2026-10-01 11:58', channel: 'UCx2' }, d: { campaign: 'closed', at: '2026-10-01 11:58', channel: 'UCx3' } }, state);
   assert.deepEqual(r.calls, []); // never published: publishing would burn the 30-minute window (TIyZahZmFZE, 2026-10-02)
   assert.ok(!state.b?.published && !state.c?.published);
 });
