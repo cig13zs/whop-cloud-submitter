@@ -130,7 +130,7 @@ cc3e86231d32 submitted
 b9c24c3c91e8 queued
 65c11ad699e5 queued
 f17f05ec8453 submitted
-fb89b22acf7f watching
+fb89b22acf7f submitted
 c6de6c83fe98 submitted
 5e2f354f8f03 submitted
 b09fbd52d797 submitted
