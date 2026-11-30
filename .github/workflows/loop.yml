@@ -16,8 +16,12 @@ jobs:
           R: ${{ github.repository }}
         run: |
           end=$(( $(date +%s) + 345*60 ))
+          i=0
           while [ $(date +%s) -lt $end ]; do
             gh workflow run submit.yml -R "$R" --ref main || echo "dispatch failed"
+            # GitHub drops most yt-upload crons (4-6 h gaps on 11-29/30 missed mumford-1201-03), so the loop drives it every 30 min.
+            if [ $((i % 6)) -eq 0 ]; then gh workflow run upload.yml -R "$R" --ref main || echo "upload dispatch failed"; fi
+            i=$((i+1))
             sleep 300
           done
           gh workflow run loop.yml -R "$R" --ref main
