@@ -155,7 +155,7 @@ faa0693d346b submitted
 ed28e552fd3a submitted
 abc431295811 MISSED: public past 28 min without a submit
 929a31e4db66 watching
-234f331b3a8a watching
+234f331b3a8a public, submitting
 773fc79bd3f1 watching
 f207e8ecb020 submitted
 416af78473cf watching
@@ -167,7 +167,7 @@ a157186edc81 watching
 fef638b1bd32 submitted
 35356f3bc754 submitted
 996db10899db watching
-96c5dbd5212d watching
+96c5dbd5212d submitted
 ed618e5c3c62 watching
 1b77324a4caa submitted
 5da579357536 submitted
