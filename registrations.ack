@@ -171,18 +171,18 @@ fef638b1bd32 submitted
 ed618e5c3c62 submitted
 c3a06f84d291 MISSED: public past 28 min without a submit
 0f9fb9579ac0 submitted
-2a0ac9606b06 watching
+2a0ac9606b06 submitted
 08b0a48480d6 watching
 d7a2b6d04d63 watching
 da4d77189115 watching
-29005dc07667 watching
+29005dc07667 submitted
 d9d27b36fd0b watching
 87fd322791dc watching
 c5be152dbc8b watching
 fe59fdce8de8 watching
 407032fba952 watching
 93f04a85203b watching
-dd2929d18f4e watching
+dd2929d18f4e submitted
 f2b04b31ff04 watching
 be5ce5fc2e07 watching
 1b77324a4caa submitted
