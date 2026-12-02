@@ -174,7 +174,7 @@ c3a06f84d291 MISSED: public past 28 min without a submit
 2a0ac9606b06 submitted
 08b0a48480d6 submitted
 d7a2b6d04d63 submitted
-da4d77189115 public, submitting
+da4d77189115 MISSED: public past 28 min without a submit
 29005dc07667 submitted
 d9d27b36fd0b submitted
 87fd322791dc watching
