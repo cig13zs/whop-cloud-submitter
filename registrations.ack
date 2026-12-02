@@ -178,14 +178,14 @@ da4d77189115 MISSED: public past 28 min without a submit
 29005dc07667 submitted
 d9d27b36fd0b submitted
 87fd322791dc submitted
-c5be152dbc8b watching
+c5be152dbc8b submitted
 fe59fdce8de8 submitted
 407032fba952 submitted
 93f04a85203b submitted
 dd2929d18f4e submitted
 f2b04b31ff04 submitted
 be5ce5fc2e07 watching
-2cb27fa474f2 watching
+2cb27fa474f2 submitted
 c24370262863 submitted
 f776c2a7c0ed submitted
 8b73793ff05c submitted
