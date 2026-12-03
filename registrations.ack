@@ -196,7 +196,7 @@ f776c2a7c0ed submitted
 de6c6f9ebf58 submitted
 553a647ee115 submitted
 68c84fd91595 submitted
-06c8821d87b5 watching
+06c8821d87b5 submitted
 49623d754d6a MISSED: public past 28 min without a submit
 06f7dfe79914 submitted
 47843810ef49 submitted
@@ -227,7 +227,7 @@ df706f283ded watching
 94b269f4c496 watching
 e944250f889f watching
 dc9f931c08be watching
-c0317b12c12b watching
+c0317b12c12b submitted
 3c653800e3d9 watching
 12462abc5cff watching
 1b77324a4caa submitted
