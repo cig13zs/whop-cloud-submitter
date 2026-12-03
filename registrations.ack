@@ -197,7 +197,7 @@ de6c6f9ebf58 submitted
 553a647ee115 submitted
 68c84fd91595 submitted
 06c8821d87b5 watching
-49623d754d6a public, submitting
+49623d754d6a MISSED: public past 28 min without a submit
 06f7dfe79914 submitted
 47843810ef49 submitted
 2195b62811f9 submitted
