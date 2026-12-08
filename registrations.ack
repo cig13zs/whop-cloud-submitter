@@ -283,7 +283,7 @@ df8e3af1aece watching
 707e78438789 submitted
 2a61d7005614 submitted
 3ec9534e51a7 submitted
-27b4502b9a61 public, submitting
+27b4502b9a61 MISSED: public past 28 min without a submit
 f83e3d06f360 submitted
 2d39ee4d2a5f submitted
 7639ba25db27 submitted
