@@ -65,6 +65,7 @@ jobs:
         run: node run.mjs ${{ inputs.dry_run && '--dry-run' || '' }}
         env:
           WHOP_CR_COOKIE: ${{ secrets.WHOP_CR_COOKIE }}
+          WHOP_CR_COOKIE_LRNSDC: ${{ secrets.WHOP_CR_COOKIE_LRNSDC }}
           YT_CLIENT: ${{ secrets.YT_CLIENT }}
           YT_REFRESH_TOKENS: ${{ secrets.YT_REFRESH_TOKENS }}
           IG_TOKEN: ${{ secrets.IG_TOKEN }}

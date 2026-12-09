@@ -1,7 +1,7 @@
 // Offline selftest for run.mjs: every HTTP call goes to a fake fetch, so the real request/parse code runs.
 // Cases: due, not-due, gap, 30-minute-expired, API-refused (YouTube and Content Rewards), duplicate, feed, cap, auth.
 import assert from 'node:assert/strict';
-import { mergeCookies, pass, slot, GAP, mergeLaptop, socialEntry, igPass, net, IG_VERSION, reconcileReceipts, discoverUnregistered, registerHints, checkWatched, parseHints, registerFromFiles, ackText, readVisibility, splitFatals, readReceiptsRetry, CHANNEL_MAP, VIDEO_MAP } from './run.mjs';
+import { mergeCookies, pass, slot, GAP, mergeLaptop, socialEntry, igPass, net, IG_VERSION, reconcileReceipts, discoverUnregistered, registerHints, checkWatched, parseHints, registerFromFiles, ackText, readVisibility, splitFatals, readReceiptsRetry, CHANNEL_MAP, VIDEO_MAP, CR_ACCOUNTS, crAccountFor, whopCheck } from './run.mjs';
 import { mergeMap, lookup, formatValue } from './map-edit.mjs';
 import { scan, missesToAlert } from './guard/watchdog.mjs';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -1199,6 +1199,123 @@ await test('receipt read retries a CR 5xx, aborts on 4xx, and flags a persistent
   assert.deepEqual(rows, [1]); assert.equal(n, 3); assert.equal(waits.length, 2);
   await assert.rejects(readReceiptsRetry(async () => {}, async () => { throw new Error('receipt read failed: HTTP 401'); }), e => !e.transient);
   await assert.rejects(readReceiptsRetry(async () => {}, async () => { throw new Error('receipt read failed: HTTP 503'); }), e => e.transient === true);
+});
+
+await test('multi-account CR routing: ronthegoat uses WHOP_CR_COOKIE, lrnsdc uses WHOP_CR_COOKIE_LRNSDC, independent refresh jars', async () => {
+  const BLOX_UC = 'UCpBmxyif9yXUKXDvMlf2zqA', MCOC = 'a6a8334d-44b3-403e-af3d-bf6d55615760';
+  const prevRon = process.env.WHOP_CR_COOKIE, prevLrn = process.env.WHOP_CR_COOKIE_LRNSDC, prevFetch = globalThis.fetch;
+  process.env.WHOP_CR_COOKIE = '__Host-cr-session=ron-init; __Host-cr-whop-id=ron-id';
+  process.env.WHOP_CR_COOKIE_LRNSDC = '__Host-cr-session=lrn-init; __Host-cr-whop-id=lrn-id';
+  CR_ACCOUNTS[BLOX_UC] = 'lrnsdc';
+  CR_ACCOUNTS[MCOC] = 'lrnsdc';
+  publicVids = new Set(['ronPub1', 'ronPub2', 'lrnPub1', 'lrnMeta1']);
+  const sentCookies = {}, refreshCookies = [];
+  let lrnStale = true;
+  globalThis.fetch = async (url, opt = {}) => {
+    const u = String(url);
+    if (u.includes('apps.whop.com/c/exp_') && opt.method === 'POST' && opt.headers['next-action']?.startsWith('00a318a0')) {
+      refreshCookies.push(opt.headers.cookie);
+      const isLrn = opt.headers.cookie.includes('lrn-init');
+      return new Response('0:{}\n1:{"success":true}\n', {
+        headers: [['set-cookie', `__Host-cr-session=${isLrn ? 'lrn-fresh' : 'ron-fresh'}; Path=/; HttpOnly`]],
+      });
+    }
+    if (u.endsWith('apps.whop.com/api/submission/submissions') && opt.method === 'POST') {
+      const { campaignId, url: post } = JSON.parse(opt.body);
+      const vid = post.split('v=')[1];
+      (sentCookies[vid] ??= []).push({ campaignId, cookie: opt.headers.cookie });
+      if (vid === 'lrnPub1' && lrnStale) {
+        lrnStale = false;
+        return json({ error: { code: 'NOT_AUTHORIZED', message: 'stale' }, success: false }, 401);
+      }
+      return json({ data: { id: `sub_${vid}` }, success: true }, 201);
+    }
+    return prevFetch(url, opt);
+  };
+  try {
+    assert.equal(crAccountFor({ channel: 'UCx', campaign: CAMP }), 'ronthegoat');
+    assert.equal(crAccountFor({ channel: BLOX_UC, campaign: MCOC }), 'lrnsdc');
+    assert.equal(crAccountFor({ campaign: MCOC }), 'lrnsdc');
+    assert.equal(crAccountFor({ channel: 'UCother', campaign: CAMP, cr_account: 'lrnsdc' }), 'lrnsdc');
+
+    const state = {};
+    const queue = {
+      ronPub1: { campaign: CAMP, at: '2026-10-01 11:50', channel: 'UCx' },
+      lrnPub1: { campaign: MCOC, at: '2026-10-01 11:51', channel: BLOX_UC },
+    };
+    const r = await run(queue, state);
+    assert.deepEqual(r.fatal, []);
+    assert.ok(state.ronPub1.submitted && state.lrnPub1.submitted);
+    assert.equal(sentCookies.ronPub1[0].cookie, '__Host-cr-session=ron-init; __Host-cr-whop-id=ron-id');
+    assert.equal(sentCookies.lrnPub1[0].cookie, '__Host-cr-session=lrn-init; __Host-cr-whop-id=lrn-id');
+    assert.equal(refreshCookies.length, 1);
+    assert.equal(refreshCookies[0], '__Host-cr-session=lrn-init; __Host-cr-whop-id=lrn-id');
+    assert.match(sentCookies.lrnPub1[1].cookie, /__Host-cr-session=lrn-fresh/);
+    assert.match(sentCookies.lrnPub1[1].cookie, /__Host-cr-whop-id=lrn-id/);
+    // Subsequent lrnsdc call (via cr_account metadata) reuses lrnsdc's refreshed jar; ronthegoat stays untouched
+    const r2 = await run({ lrnMeta1: { campaign: 'camp-other', at: '2026-10-01 11:52', cr_account: 'lrnsdc' }, ronPub2: { campaign: CAMP, at: '2026-10-01 11:53', channel: 'UCx' } }, { ...state });
+    assert.deepEqual(r2.fatal, []);
+    assert.match(sentCookies.lrnMeta1[0].cookie, /__Host-cr-session=lrn-fresh/);
+    assert.equal(sentCookies.ronPub2[0].cookie, '__Host-cr-session=ron-init; __Host-cr-whop-id=ron-id');
+    // ronthegoat jar must stay isolated from lrnsdc's refreshSession
+    assert.doesNotMatch(sentCookies.ronPub1[0].cookie, /lrn-/);
+    assert.doesNotMatch(sentCookies.ronPub2[0].cookie, /lrn-/);
+  } finally {
+    delete CR_ACCOUNTS[BLOX_UC];
+    delete CR_ACCOUNTS[MCOC];
+    publicVids = new Set();
+    globalThis.fetch = prevFetch;
+    process.env.WHOP_CR_COOKIE = prevRon;
+    if (prevLrn === undefined) delete process.env.WHOP_CR_COOKIE_LRNSDC;
+    else process.env.WHOP_CR_COOKIE_LRNSDC = prevLrn;
+  }
+});
+
+await test('multi-account CR safety guard: missing WHOP_CR_COOKIE_LRNSDC NEVER falls back to WHOP_CR_COOKIE', async () => {
+  const BLOX_UC = 'UCpBmxyif9yXUKXDvMlf2zqA', MCOC = 'a6a8334d-44b3-403e-af3d-bf6d55615760';
+  const prevRon = process.env.WHOP_CR_COOKIE, prevLrn = process.env.WHOP_CR_COOKIE_LRNSDC, prevFetch = globalThis.fetch;
+  process.env.WHOP_CR_COOKIE = '__Host-cr-session=ron-only; __Host-cr-whop-id=ron-id';
+  delete process.env.WHOP_CR_COOKIE_LRNSDC;
+  CR_ACCOUNTS[BLOX_UC] = 'lrnsdc';
+  CR_ACCOUNTS[MCOC] = 'lrnsdc';
+  publicVids = new Set(['lrnMissing1', 'ronStillOk1']);
+  const postHits = [];
+  globalThis.fetch = async (url, opt = {}) => {
+    const u = String(url);
+    if (u.endsWith('apps.whop.com/api/submission/submissions') && opt.method === 'POST') {
+      postHits.push({ body: JSON.parse(opt.body), cookie: opt.headers.cookie });
+    }
+    return prevFetch(url, opt);
+  };
+  try {
+    assert.match(await whopCheck('lrnsdc'), /WHOP_CR_COOKIE_LRNSDC missing — refusing fallback to ronthegoat/);
+    assert.equal(await whopCheck('ronthegoat'), 'ok');
+
+    const state = {};
+    const queue = {
+      lrnMissing1: { campaign: MCOC, at: '2026-10-01 11:50', channel: BLOX_UC },
+      lrnHoldPriv: { campaign: MCOC, at: '2026-10-01 11:51', channel: 'UCx' },
+      ronStillOk1: { campaign: CAMP, at: '2026-10-01 11:52', channel: 'UCx' },
+    };
+    const r = await run(queue, state);
+    assert.ok(!state.lrnMissing1?.submitted, 'lrnsdc public clip must not be marked submitted');
+    assert.match(state.lrnMissing1.error, /WHOP_CR_COOKIE_LRNSDC missing — refusing fallback to ronthegoat/);
+    assert.ok(!state.lrnHoldPriv?.published, 'lrnsdc held private clip must not publish when WHOP_CR_COOKIE_LRNSDC is missing');
+    assert.ok(state.ronStillOk1.submitted, 'ronthegoat clip still submits normally');
+    assert.equal(postHits.length, 1);
+    assert.equal(postHits[0].body.campaignId, CAMP);
+    assert.equal(postHits[0].cookie, '__Host-cr-session=ron-only; __Host-cr-whop-id=ron-id');
+    assert.match(r.fatal.join(' | '), /WHOP_CR_COOKIE_LRNSDC missing — refusing fallback to ronthegoat/);
+    assert.equal(splitFatals(r.fatal).hard.length >= 1, true);
+  } finally {
+    delete CR_ACCOUNTS[BLOX_UC];
+    delete CR_ACCOUNTS[MCOC];
+    publicVids = new Set();
+    globalThis.fetch = prevFetch;
+    process.env.WHOP_CR_COOKIE = prevRon;
+    if (prevLrn === undefined) delete process.env.WHOP_CR_COOKIE_LRNSDC;
+    else process.env.WHOP_CR_COOKIE_LRNSDC = prevLrn;
+  }
 });
 
 console.log(`selftest ok: ${cases} cases`);

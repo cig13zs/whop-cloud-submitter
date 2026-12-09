@@ -33,6 +33,9 @@ const DEFAULTS = { UC1xCBrygVPEwmmzLxSN_zNg: '86842687-ba2b-4638-a024-995dcf3d25
 // under its campaign inside the 30-min window. A videos entry wins over the channel, a monitor row, and a joint rule.
 export const CHANNEL_MAP = {};
 export const VIDEO_MAP = {};
+export const CR_ACCOUNTS = {};
+export const crAccountFor = ({ cr_account, channel, source_channel, campaign } = {}) =>
+  cr_account || CR_ACCOUNTS[channel] || CR_ACCOUNTS[source_channel] || CR_ACCOUNTS[campaign] || 'ronthegoat';
 // A channel-map.json value is one campaign id, or for a JOINT channel { "<regex>": "<campaign id>", ... }: the first
 // regex (case-insensitive) that hits the video's title + description picks the campaign. No hit = campaign unknown.
 export const campaignFor = (channel, text = '') => {
@@ -273,36 +276,48 @@ export async function actionId(name) {
 
 // Content Rewards' REST API reads a short-lived access cookie. In the browser a 401 runs the refreshSession server
 // action (SessionRecovery), which sets fresh cookies, and the call is retried once; the runner does the same with an
-// in-memory copy. ponytail: the refreshed cookie lives for one run only; the WHOP_CR_COOKIE secret is never rewritten.
-let crCookie = null;
-const cookie = () => crCookie ?? process.env.WHOP_CR_COOKIE ?? '';
+// in-memory copy per CR account so ronthegoat and lrnsdc cookies never mix.
+// ponytail: refreshed cookies live for one run only; GitHub secrets are never rewritten.
+const CR_ENV = { ronthegoat: 'WHOP_CR_COOKIE', lrnsdc: 'WHOP_CR_COOKIE_LRNSDC' };
+const crCookies = {};
+const cookieEnv = (account = 'ronthegoat') => CR_ENV[account] || `WHOP_CR_COOKIE_${String(account).toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+const cookieFor = (account = 'ronthegoat') => {
+  const envName = cookieEnv(account);
+  const base = (process.env[envName] || '').trim();
+  if (!base && account !== 'ronthegoat') throw new Error(`${envName} missing — refusing fallback to ronthegoat`);
+  return crCookies[account]?.base === base ? crCookies[account].jar : base;
+};
 export const mergeCookies = (jar, setCookies) => {
   const m = new Map(jar.split(/;\s*/).filter(Boolean).map(p => [p.split('=')[0], p]));
   for (const c of setCookies) { const p = c.split(';')[0]; m.set(p.split('=')[0], p); }
   return [...m.values()].join('; ');
 };
-async function refreshSession(campaign) {
+async function refreshSession(campaign, account = 'ronthegoat') {
+  const current = cookieFor(account);
   const r = await fetch(PAGE(campaign), { method: 'POST', redirect: 'manual', headers: {
-    cookie: cookie(), 'user-agent': UA, accept: 'text/x-component', 'content-type': 'text/plain;charset=UTF-8',
+    cookie: current, 'user-agent': UA, accept: 'text/x-component', 'content-type': 'text/plain;charset=UTF-8',
     'next-action': await actionId('refreshSession'), origin: ORIGIN, referer: PAGE(campaign) }, body: '[]' });
   await r.text();
   const set = r.headers.getSetCookie?.() || [];
-  if (set.length) crCookie = mergeCookies(cookie(), set);
+  if (set.length) {
+    const base = (process.env[cookieEnv(account)] || '').trim();
+    crCookies[account] = { base, jar: mergeCookies(current, set) };
+  }
   return set.length > 0;
 }
-async function rest(path, campaign, init = {}) {
-  const go = () => fetch(ORIGIN + path, { redirect: 'manual', ...init, headers: { cookie: cookie(), 'user-agent': UA,
+async function rest(path, campaign, init = {}, account = 'ronthegoat') {
+  const go = () => fetch(ORIGIN + path, { redirect: 'manual', ...init, headers: { cookie: cookieFor(account), 'user-agent': UA,
     accept: 'application/json', 'content-type': 'application/json', origin: ORIGIN, referer: PAGE(campaign) } });
   const r = await go();
   if (r.status !== 401) return r;
-  const refreshed = await refreshSession(campaign);
-  console.log(`rest ${path.split('?')[0]}: 401, refreshSession ${refreshed ? 'set fresh cookies, retrying' : 'set no cookies'}`);
+  const refreshed = await refreshSession(campaign, account);
+  console.log(`rest ${path.split('?')[0]} (${account}): 401, refreshSession ${refreshed ? 'set fresh cookies, retrying' : 'set no cookies'}`);
   return refreshed ? go() : r;
 }
 
-async function action(name, campaign, args) {
+async function action(name, campaign, args, account = 'ronthegoat') {
   const r = await fetch(PAGE(campaign), { method: 'POST', redirect: 'manual', headers: {
-    cookie: cookie(), 'user-agent': UA, accept: 'text/x-component', 'content-type': 'text/plain;charset=UTF-8',
+    cookie: cookieFor(account), 'user-agent': UA, accept: 'text/x-component', 'content-type': 'text/plain;charset=UTF-8',
     'next-action': await actionId(name), origin: ORIGIN, referer: PAGE(campaign) }, body: JSON.stringify(args) });
   const text = await r.text();
   if (r.headers.get('cf-mitigated') || r.status === 403) return { blocked: `HTTP ${r.status} ${r.headers.get('cf-mitigated') || ''}`.trim() };
@@ -315,8 +330,14 @@ async function action(name, campaign, args) {
 // On 2026-10-11 Content Rewards dropped createSubmissionAction: the app now calls its REST API
 // (submissionClient.createSubmission = POST /api/submission/submissions, body {campaignId, url}, same session cookie,
 // reply {success, data} or {success:false, error:{code, message}}). A fixed REST path doesn't change per deploy.
-export async function submit(vid, campaign, url = `https://www.youtube.com/watch?v=${vid}`) {
-  const r = await rest('/api/submission/submissions', campaign, { method: 'POST', body: JSON.stringify({ campaignId: campaign, url }) });
+export async function submit(vid, campaign, url = `https://www.youtube.com/watch?v=${vid}`, account = crAccountFor({ campaign })) {
+  let r;
+  try {
+    r = await rest('/api/submission/submissions', campaign, { method: 'POST', body: JSON.stringify({ campaignId: campaign, url }) }, account);
+  } catch (e) {
+    if (/refusing fallback to ronthegoat/.test(e.message)) return { stage: 'unauthorized', error: e.message };
+    throw e;
+  }
   const res = await r.json().catch(() => null);
   if (r.headers.get('cf-mitigated') || !res) return { stage: 'blocked', error: `HTTP ${r.status} ${r.headers.get('cf-mitigated') || 'no JSON'}` };
   if (res.success) return { stage: 'submitted', ...(res.data?.id ? { receipt: { receipt_id: res.data.id,
@@ -338,11 +359,11 @@ export async function readReceiptsRetry(wait = ms => new Promise(r => setTimeout
   throw Object.assign(last, { transient: true });
 }
 
-export async function readReceipts() {
+export async function readReceipts(account = 'ronthegoat') {
   const rows = [], seen = new Set();
   let cursor;
   for (let page = 0; page < 20; page++) {
-    const r = await rest('/api/submission/submissions?limit=100&creatorView=true' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg);
+    const r = await rest('/api/submission/submissions?limit=100&creatorView=true' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg, {}, account);
     const data = await r.json().catch(() => null);
     if (!r.ok || data?.success !== true || !Array.isArray(data.data)) throw new Error(`receipt read failed: HTTP ${r.status}`);
     rows.push(...data.data);
@@ -523,15 +544,27 @@ export async function discoverUnregistered(queue, state, now, io) {
 
 // Content Rewards dropped listMySubmissionsAction (~10-21), which held every clip as "session dead". The session check
 // now goes through the same REST API submit() uses, so it can only fail when submitting would fail too.
-export async function whopCheck() { // read-only: does WHOP_CR_COOKIE still open the app?
-  const r = await restCheck();
+export async function whopCheck(account = 'ronthegoat') { // read-only: does the account's CR cookie still open the app?
+  const r = await restCheck(DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg, account);
   return r.startsWith('ok') ? 'ok' : r;
 }
-export async function restCheck(campaign = DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg) { // read-only: does the REST API that submit() uses accept the session (after a refresh)?
-  const r = await rest('/api/submission/appeals/standing', campaign);
+export async function restCheck(campaign = DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg, account = 'ronthegoat') { // read-only: does the REST API that submit() uses accept the session (after a refresh)?
+  let r;
+  try { r = await rest('/api/submission/appeals/standing', campaign, {}, account); }
+  catch (e) { return e.message; }
   // No query params, so an accepted session answers 422 VALIDATION; only 401/403 mean the auth failed.
   if (r.headers.get('cf-mitigated')) return `blocked (HTTP ${r.status} ${r.headers.get('cf-mitigated')})`;
   return r.status === 401 || r.status === 403 ? `HTTP ${r.status} ${(await r.json().catch(() => ({}))).error?.code || ''}`.trim() : `ok (HTTP ${r.status})`;
+}
+async function checkWhopAccount(io, account = 'ronthegoat') {
+  if (account === 'ronthegoat' && io.whop !== undefined) return io.whop;
+  io.whopByAccount ??= {};
+  if (!(account in io.whopByAccount)) {
+    const res = await net.whopCheck(account).catch(e => e.message);
+    io.whopByAccount[account] = res;
+    if (account === 'ronthegoat') io.whop = res;
+  }
+  return io.whopByAccount[account];
 }
 
 // ---- Instagram Login ----------------------------------------------------------------------------------------------
@@ -772,10 +805,12 @@ export async function candidates(queue, state, now, io) {
       // A paused or capped campaign can't take the submit, so publishing would burn the clip's 30-minute window for
       // nothing (TIyZahZmFZE, TV Pilot #1 paused, 2026-10-02). Keep it private until the campaign reopens.
       if (!(await open(q.campaign, state, io))) continue;
-      // Never make a clip public that can't be submitted: check the Whop session once per run before publishing.
-      io.whop ??= await net.whopCheck().catch(e => e.message);
-      if (io.whop !== 'ok') {
-        if (!io.fatal.some(f => f.startsWith('whop session'))) { io.fatal.push(`whop session: ${io.whop}; nothing published`); io.log(`whop session ${io.whop}: holding ${vid}`); }
+      // Never make a clip public that can't be submitted: check the Whop session once per account per run before publishing.
+      const account = crAccountFor({ ...q, channel: q.channel || q.source_channel, campaign: q.campaign });
+      const whop = await checkWhopAccount(io, account);
+      if (whop !== 'ok') {
+        const prefix = account === 'ronthegoat' ? 'whop session:' : `whop session (${account}):`;
+        if (!io.fatal.some(f => f.startsWith(prefix))) { io.fatal.push(`${prefix} ${whop}; nothing published`); io.log(`${prefix} ${whop}: holding ${vid}`); }
         continue;
       }
       let ok = false;
@@ -856,10 +891,16 @@ export async function plan(queue, state, now, io) {
 
 async function submitClip(queue, state, now, io, vid, campaign, since) {
   const age = Math.floor((now - since) / 60e3);
+  const q = queue[vid], s = state[vid];
+  const account = crAccountFor({
+    cr_account: q?.cr_account || s?.cr_account,
+    channel: q?.channel || q?.source_channel || s?.source_channel,
+    campaign,
+  });
   let res;
   // One attempt. A "publish time not visible" refusal used to sleep 60s inside the run; the 5-minute
   // loop retries it. Sleeping here stalls every other clip under volume.
-  try { res = queue[vid]?.url ? await net.submit(vid, campaign, queue[vid].url) : await net.submit(vid, campaign); }
+  try { res = await net.submit(vid, campaign, q?.url, account); }
   catch (e) { res = { stage: 'error', error: e.message }; if (e.fatal) io.fatal.push(e.message); }
   io.log(`${vid} -> ${campaign}: ${res.stage}${res.note ? ` (${res.note})` : ''}${res.error ? ` ${res.error}` : ''} (public ${age} min)`);
   const rec = (state[vid] ??= { campaign });
@@ -932,10 +973,12 @@ export async function igPass(queue, state, now, io) {
       }
       if (!rec.published && (rec.container || io.dry && now <= at + 6 * 60 * 60e3) && now >= at) {
         if (!(await open(q.campaign, state, io))) continue;
-        io.whop ??= await net.whopCheck().catch(e => e.message);
-        if (io.whop !== 'ok') {
-          if (!io.fatal.some(f => f.startsWith('whop session'))) io.fatal.push(`whop session: ${io.whop}; nothing published`);
-          io.log(`whop session ${io.whop}: holding ${key}`);
+        const account = crAccountFor({ ...q, campaign: q.campaign });
+        const whop = await checkWhopAccount(io, account);
+        if (whop !== 'ok') {
+          const prefix = account === 'ronthegoat' ? 'whop session:' : `whop session (${account}):`;
+          if (!io.fatal.some(f => f.startsWith(prefix))) io.fatal.push(`${prefix} ${whop}; nothing published`);
+          io.log(`${prefix} ${whop}: holding ${key}`);
           continue;
         }
         if (now - last < IG_GAP) { io.log(`instagram gap: holding ${key}`); continue; }
@@ -973,7 +1016,8 @@ export async function igPass(queue, state, now, io) {
           io.log(`published ${key}: ${rec.url} (slot ${q.at})`);
         }
         let res;
-        try { res = await net.submit(key, q.campaign, rec.url); }
+        const account = crAccountFor({ ...q, campaign: q.campaign });
+        try { res = await net.submit(key, q.campaign, rec.url, account); }
         catch (e) { res = { stage: 'error', error: e.message }; if (e.fatal) io.fatal.push(redactIG(e.message)); }
         io.log(`${key} -> ${q.campaign}: ${res.stage}${res.note ? ` (${res.note})` : ''}${res.error ? ` ${redactIG(res.error)}` : ''}`);
         if (res.stage === 'submitted') { rec.submitted = iso(now); delete rec.error; if (res.note) rec.note = res.note; }
@@ -1017,12 +1061,14 @@ async function main() {
     const map = load('channel-map.json');
     Object.assign(CHANNEL_MAP, map.channels || {});
     Object.assign(VIDEO_MAP, map.videos || {});
+    Object.assign(CR_ACCOUNTS, map.cr_accounts || {});
   }
   // Public repo: Actions logs are public too, so mask every clip, campaign, channel and post id before anything prints.
   if (process.env.GITHUB_ACTIONS) {
     const mask = k => { if (k && String(k).length > 5) console.log(`::add-mask::${k}`); };
     for (const [c, v] of Object.entries(CHANNEL_MAP)) { mask(c); for (const x of (typeof v === 'string' ? [v] : Object.values(v))) mask(x); }
     for (const [vid, camp] of Object.entries(VIDEO_MAP)) { mask(vid); mask(camp); }
+    for (const k of Object.keys(CR_ACCOUNTS)) mask(k);
   }
   if (process.env.GITHUB_ACTIONS)
     for (const [vid, q] of [...Object.entries(queue), ...Object.entries(state)])
@@ -1042,6 +1088,17 @@ async function main() {
       // Still 5xx after retries: submit anyway. Receipts only dedupe; CR answers a repeat with CONFLICT duplicate-post.
       io.log(`${e.message}: receipts unreadable after retries; continuing without reconciliation (a duplicate submit is refused by CR)`);
       rows = []; io.receiptsDegraded = true;
+    }
+    for (const acct of Object.keys(CR_ENV).filter(a => a !== 'ronthegoat' && (process.env[CR_ENV[a]] || '').trim())) {
+      try { rows.push(...await readReceiptsRetry(undefined, () => readReceipts(acct))); }
+      catch (e) {
+        io.log(`receipt read (${acct}): ${e.message}`);
+        if (!e.transient) {
+          io.whopByAccount ??= {};
+          io.whopByAccount[acct] = `receipt reconciliation unavailable (${e.message})`;
+          io.fatal.push(`receipt reconciliation (${acct}) unavailable; holding ${acct} publications`);
+        }
+      }
     }
     io.receiptByVid = new Map(rows.filter(r => r.socialMediaPost?.postId).map(r => [r.socialMediaPost.postId, r]));
     if (!dry && !io.receiptsDegraded) { const n = reconcileReceipts(queue, state, rows); if (n) { io.save(); io.log(`reconciled ${n} existing submission receipts`); } }
@@ -1067,11 +1124,17 @@ async function main() {
   if (dry) {
     io.log(`whop session: ${await whopCheck()}`);
     io.log(`whop rest api: ${await restCheck()}`);
+    if ((process.env.WHOP_CR_COOKIE_LRNSDC || '').trim() || Object.values(CR_ACCOUNTS).includes('lrnsdc')) {
+      io.log(`whop session (lrnsdc): ${await whopCheck('lrnsdc')}`);
+      io.log(`whop rest api (lrnsdc): ${await restCheck(DEFAULTS.UC1xCBrygVPEwmmzLxSN_zNg, 'lrnsdc')}`);
+    }
     // Submit path for every campaign with a clip due in the next 26 h: campaign open + REST auth, i.e. everything a
     // real submit needs short of the POST itself.
     const soon = Object.entries(queue).filter(([vid, q]) => !state[vid]?.submitted && slot(q.at) > Date.now() - WINDOW && slot(q.at) < Date.now() + 26 * 3600e3);
-    for (const c of new Set(soon.map(([, q]) => q.campaign)))
-      io.log(`submit ready ${c} (${soon.filter(([, q]) => q.campaign === c).map(([v, q]) => `${v}@${q.at}`).join(', ')}): cap ${await cap(c).catch(e => e.message)}, rest ${await restCheck(c)}`);
+    for (const c of new Set(soon.map(([, q]) => q.campaign))) {
+      const acct = crAccountFor({ campaign: c, ...(soon.find(([, q]) => q.campaign === c)?.[1] || {}) });
+      io.log(`submit ready ${c} (${soon.filter(([, q]) => q.campaign === c).map(([v, q]) => `${v}@${q.at}`).join(', ')}): cap ${await cap(c).catch(e => e.message)}, rest (${acct}) ${await restCheck(c, acct)}`);
+    }
     for (const ch of new Set(Object.values(queue).map(q => q.channel).filter(Boolean)))
       try { await ytToken(ch); io.log(`youtube ${ch}: ok`); } catch (e) { io.log(`youtube ${ch}: ${e.message}`); }
     net.publish = async (vid, ch) => { io.log(`would publish ${vid} on ${ch}`); return false; };
