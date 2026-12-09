@@ -90,9 +90,10 @@ async function whop() {
 function youtube() {
   const { client_id, client_secret } = JSON.parse(readFileSync(`${KEYS}/youtube-oauth-client.json`, 'utf8')).installed;
   setSecret('YT_CLIENT', JSON.stringify({ client_id, client_secret }));
-  // queue channels (submitter) + uploads.json channels (cloud uploader, upload.mjs)
+  // queue channels (submitter) + uploads.json channels (cloud uploader, upload.mjs) + channel-map.json active channels
   const uploads = existsSync(path.join(DIR, 'uploads.json')) ? JSON.parse(readFileSync(path.join(DIR, 'uploads.json'), 'utf8')) : [];
-  const channels = [...new Set([...Object.values(JSON.parse(readFileSync(path.join(DIR, 'queue.json'), 'utf8'))), ...uploads].map(q => q.channel).filter(Boolean))];
+  const mapChannels = existsSync(path.join(DIR, 'channel-map.json')) ? Object.keys(JSON.parse(readFileSync(path.join(DIR, 'channel-map.json'), 'utf8')).channels || {}) : [];
+  const channels = [...new Set([...[...Object.values(JSON.parse(readFileSync(path.join(DIR, 'queue.json'), 'utf8'))), ...uploads].map(q => q.channel).filter(Boolean), ...mapChannels])];
   const isTerminated = loadTerminatedCheck();
   const tokens = {};
   for (const ch of channels) {
