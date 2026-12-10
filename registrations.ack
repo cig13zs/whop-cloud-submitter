@@ -303,7 +303,7 @@ e0a70a9dd370 submitted
 f1c1431dee00 submitted
 215dc6cd2af9 watching
 38e800939ab5 watching
-b72d8cdbaeb7 watching
+b72d8cdbaeb7 submitted
 c0ca610f4a9b submitted
 9c877a420097 submitted
 c49cba04d84d submitted
@@ -318,8 +318,8 @@ c6c909cdd5e3 watching
 8cca4b08e8c2 watching
 5066c3c930c7 watching
 876b24c12d4a watching
-b771eb6e36e6 watching
-a672eaafc3f4 watching
+b771eb6e36e6 submitted
+a672eaafc3f4 submitted
 a4427c4e4ea5 watching
 1b77324a4caa submitted
 5da579357536 submitted
