@@ -22,7 +22,7 @@ f921eec0fe5d submitted
 90982089ab53 submitted
 679a88974b37 submitted
 4e6116351e89 submitted
-60fdb8398467 pending, retried next run
+60fdb8398467 watching
 9bfc0a99990a submitted
 2db5473314b4 submitted
 843ec75f3262 watching
