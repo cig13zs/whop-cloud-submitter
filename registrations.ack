@@ -25,7 +25,7 @@ f921eec0fe5d submitted
 60fdb8398467 watching
 9bfc0a99990a submitted
 2db5473314b4 submitted
-843ec75f3262 pending, retried next run
+843ec75f3262 REJECTED Content Rewards does not know that campaign id
 0b92bca0b0c9 submitted
 a1ed9fcab13d submitted
 2ae8a0b4b895 submitted
