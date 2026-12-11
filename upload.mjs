@@ -36,6 +36,7 @@ const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 
 export const assetName = slug => `${slug}.mp4.enc`;
 export const thumbAssetName = slug => `${slug}.thumb.enc`;
+const normTitle = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const pacificDay = ms => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
 
 // One pass over uploads.json rows: { slug, channel, title, description, publishAt, categoryId?, state, ... }
@@ -64,7 +65,21 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
     if (chUploadedThisRun.has(r.channel)) { log.push(`${r.slug}: 1/channel/run cap on ${r.channel}; next tick`); continue; }
     const lastChUp = rows.filter(x => x.channel === r.channel && x.uploaded_at).reduce((m, x) => Math.max(m, Date.parse(x.uploaded_at) || 0), 0);
     if (lastChUp && now - lastChUp < minChGapMs) { log.push(`${r.slug}: channel ${r.channel} uploaded ${Math.round((now - lastChUp) / 60e3)}m ago (<${Math.round(minChGapMs / 3600e3)}h gap); waiting`); continue; }
+    const dupRow = rows.find(x => x !== r && x.video_id && x.channel === r.channel && (x.slug === r.slug || normTitle(x.title) === normTitle(r.title)));
+    if (dupRow) { r.state = 'withdrawn'; r.error = `dedup: already uploaded as ${dupRow.video_id} (${dupRow.slug})`; log.push(`${r.slug}: skipped duplicate row of ${dupRow.video_id}`); continue; }
     if (dry) { log.push(`DRY ${r.slug} -> ${r.channel} at ${r.publishAt}`); runUploaded++; chUploadedThisRun.add(r.channel); continue; }
+    if (io.findExisting) {
+      try {
+        const existingId = await io.findExisting(r.channel, r.title);
+        if (existingId) {
+          Object.assign(r, { state: 'uploaded', video_id: existingId, uploaded_at: r.uploaded_at || new Date(now).toISOString(), error: null });
+          chUploadedThisRun.add(r.channel);
+          log.push(`${r.slug}: idempotency guard adopted existing YouTube video ${existingId} on ${r.channel}; skipped duplicate insert`);
+          try { io.deleteAsset(assetName(r.slug)); } catch { /* harmless */ }
+          continue;
+        }
+      } catch (e) { log.push(`${r.slug}: pre-upload dedupe check skipped (${e.message})`); }
+    }
     try {
       if (runUploaded > 0 && sleep) await sleep(20_000 + Math.floor(Math.random() * 25_000));
       const bytes = openBytes(io.download(assetName(r.slug)));
@@ -163,6 +178,15 @@ export const realIO = {
     if (!r.ok) throw await apiError(r);
     return (await r.json()).items?.[0]?.status;
   },
+  async findExisting(channel, title) {
+    if (!/^UC[\w-]{20,}$/.test(channel || '')) return null;
+    const uploadsPl = 'UU' + channel.slice(2);
+    const r = await ytFetch(channel, `${YT}playlistItems?part=snippet&playlistId=${encodeURIComponent(uploadsPl)}&maxResults=25`);
+    if (!r.ok) return null;
+    const want = normTitle(title);
+    const hit = (await r.json()).items?.find(it => normTitle(it?.snippet?.title) === want);
+    return hit?.snippet?.resourceId?.videoId || null;
+  },
 };
 
 async function main(argv) {
@@ -260,6 +284,19 @@ async function selftest() {
   const tFail = [{ slug: 'b', channel: 'UC2', title: 'T2', publishAt: iso(5), state: 'staged', thumbnail: 'image/png' }];
   await pass(tFail, { now, io: { ...io, setThumbnail: async () => { throw new Error('403 forbidden phone verify'); } }, sleep: null });
   assert(tFail[0].state === 'uploaded' && /403 forbidden/.test(tFail[0].thumbnail_error), 'thumbnail 403 is non-fatal so video still schedules');
+  // idempotency guards: duplicate staged row + already-on-YouTube title check
+  sent.length = 0;
+  const dupRows = [
+    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(5), state: 'uploaded', video_id: 'exist1' },
+    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(5), state: 'staged' },
+    { slug: 'dup2', channel: 'UC2', title: 'Already Live', publishAt: iso(6), state: 'staged', campaign: CAMP },
+  ];
+  assets[assetName('dup2')] = sealBytes(mp4);
+  regs.length = 0;
+  await pass(dupRows, { now, io: { ...io, findExisting: async (ch, t) => (ch === 'UC2' && t === 'Already Live' ? 'ytExist99' : null) }, sleep: null });
+  assert(sent.length === 0, 'neither duplicate row nor existing YouTube title invokes insert');
+  assert(dupRows[1].state === 'withdrawn' && /exist1/.test(dupRows[1].error), 'duplicate row withdrawn');
+  assert(dupRows[2].state === 'uploaded' && dupRows[2].video_id === 'ytExist99' && regs[0] === `ytExist99=${CAMP}`, 'existing YouTube video adopted and registered');
   console.log('upload selftest ok');
 }
 

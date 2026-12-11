@@ -49,5 +49,5 @@ jobs:
           git config user.name whop-cloud
           git config user.email whop-cloud@users.noreply.github.com
           git commit -q -m "uploads $(date -u +%FT%TZ)"
-          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          for i in 1 2 3 4 5 6; do git pull -q --rebase && git push -q && exit 0; sleep $((i * 4)); done
           exit 1
