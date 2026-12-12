@@ -79,13 +79,15 @@ export const publishAtIso = (date, time) => {
   return new Date(ms).toISOString();
 };
 
-// Deterministic ±7..18 min human jitter keyed by slug so uploads never land on robotic :00:00 clock ticks.
+// Deterministic human minute offset (03..53) only if caller still passes legacy :00; explicit non-:00 staggered slots stay exact.
 export const jitterPublishAt = (isoStr, slug) => {
+  const base = Date.parse(isoStr);
+  const d = new Date(base);
+  if (d.getUTCMinutes() !== 0) return d.toISOString();
   let h = 2166136261;
   for (const ch of String(slug || '')) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
   const mag = 7 + (h % 12); // 7..18 min
   const sign = (h & 1) ? 1 : -1;
-  const base = Date.parse(isoStr);
   const shifted = base + sign * mag * 60_000;
   // Never pull a slot within 25 min of now into the past; push forward instead if close.
   const out = shifted < Date.now() + 25 * 60_000 ? base + mag * 60_000 : shifted;
@@ -104,14 +106,25 @@ export const categoryForCampaign = (campaign) => {
 // Reject classic UTF-8 mojibake (double-encoded emojis/dashes) before staging to YouTube.
 export const hasMojibake = (s) => /(?:\u00C3[\u0080-\u00BF]|\u00C2[\u0080-\u00BF]|\u00E2\u20AC|\uFFFD)/.test(String(s || ''));
 
-// Enforce >=5h separation between active scheduled/published slots on the same channel (3/day 10:00/16:00/22:00 = 6h minus +/-18m jitter; Lorence 2026-11-28).
-export const MIN_PUBLISH_GAP_MS = 5 * 3600e3;
+// Spacing guard (#436, Lorence 2026-12-12): reject :00 clock ticks, <6h30 same-channel, and <4min fleet-wide across all channels.
+export const MIN_PUBLISH_GAP_MS = 6.5 * 3600e3;
+export const MIN_FLEET_GAP_MS = 4 * 60_000;
+export const isTopOfHourSlot = (isoStr) => new Date(Date.parse(isoStr)).getUTCMinutes() === 0;
 export const findPublishGapConflict = (list, channel, publishAtIsoStr, minGapMs = MIN_PUBLISH_GAP_MS) => {
   const t = Date.parse(publishAtIsoStr);
   for (const r of list) {
-    if (r.channel !== channel || ['failed', 'missed', 'withdrawn', 'cancelled'].includes(r.state) || !r.publishAt) continue;
+    if (r.channel !== channel || DEAD_STATES.has(r.state) || !r.publishAt) continue;
     const dt = Math.abs(Date.parse(r.publishAt) - t);
     if (dt < minGapMs) return { slug: r.slug, publishAt: r.publishAt, gapH: +(dt / 3600e3).toFixed(2) };
+  }
+  return null;
+};
+export const findFleetGapConflict = (list, publishAtIsoStr, minGapMs = MIN_FLEET_GAP_MS) => {
+  const t = Date.parse(publishAtIsoStr);
+  for (const r of list) {
+    if (DEAD_STATES.has(r.state) || !r.publishAt) continue;
+    const dt = Math.abs(Date.parse(r.publishAt) - t);
+    if (dt < minGapMs) return { slug: r.slug, channel: r.channel, publishAt: r.publishAt, gapMin: +(dt / 60_000).toFixed(1) };
   }
   return null;
 };
@@ -160,9 +173,15 @@ function stage(slugs, force) {
       throw new Error(`${slug}: live YouTube RSS on ${it.channel_id} already has "${rssDup.title}" (${rssDup.id}); refusing duplicate upload`);
     }
 
-    const pubAt = jitterPublishAt(publishAtIso(it.date, it.time), slug);
+    const rawIso = publishAtIso(it.date, it.time);
+    if (isTopOfHourSlot(rawIso)) {
+      throw new Error(`${slug}: top-of-hour slot (${it.date} ${it.time}) rejected by #436 spacing guard — pick a non-:00 minute offset (03..53)`);
+    }
+    const pubAt = jitterPublishAt(rawIso, slug);
     const conflict = findPublishGapConflict(list, it.channel_id, pubAt);
-    if (conflict && !force) throw new Error(`${slug}: publishAt ${pubAt} is only ${conflict.gapH}h from ${conflict.slug} (${conflict.publishAt}) on ${it.channel_id} (<5h min separation)`);
+    if (conflict) throw new Error(`${slug}: publishAt ${pubAt} is only ${conflict.gapH}h from ${conflict.slug} (${conflict.publishAt}) on ${it.channel_id} (<6.5h min separation)`);
+    const fleetConflict = findFleetGapConflict(list, pubAt);
+    if (fleetConflict) throw new Error(`${slug}: publishAt ${pubAt} is only ${fleetConflict.gapMin}m from fleet post ${fleetConflict.slug} (${fleetConflict.publishAt}) (<4m fleet separation)`);
     if (!list.some(r => r.channel === it.channel_id)) newChannels.add(it.channel_id);
 
     // Lock ytq item BEFORE uploading to gh release so the laptop YT Queue Worker cannot race and double-upload during the ~2m transfer.
@@ -226,8 +245,12 @@ try {
     if (Math.abs(j) < 7 * 60_000 || Math.abs(j) > 18 * 60_000) throw new Error(`jitter out of bounds: ${j}`);
     if (categoryForCampaign('802cf95a-0000') !== '20' || categoryForCampaign('91c5082d-0000') !== '17' || categoryForCampaign('463491d6-0000') !== '27' || categoryForCampaign('c3e0abdc-0000') !== '24') throw new Error('category map');
     if (!hasMojibake('Wild clip \u00C3\u00B0\u00C5\u00B8') || hasMojibake('Wild clip \uD83D\uDE2D')) throw new Error('mojibake guard');
-    if (!findPublishGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:00:00.000Z' }], 'UC1', '2099-11-15T18:00:00.000Z')) throw new Error('5h gap guard failed to catch 4h conflict');
-    if (findPublishGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:00:00.000Z' }], 'UC1', '2099-11-15T19:30:00.000Z')) throw new Error('5h gap guard rejected 5.5h gap');
+    if (!isTopOfHourSlot('2099-11-15T14:00:00.000Z') || isTopOfHourSlot('2099-11-15T14:23:00.000Z')) throw new Error('top-of-hour guard');
+    if (jitterPublishAt('2099-11-15T14:23:00.000Z', 'test-slug-01') !== '2099-11-15T14:23:00.000Z') throw new Error('explicit staggered minute must stay exact');
+    if (!findPublishGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:00:00.000Z' }], 'UC1', '2099-11-15T20:00:00.000Z')) throw new Error('6.5h gap guard failed to catch 6h conflict');
+    if (findPublishGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:00:00.000Z' }], 'UC1', '2099-11-15T20:35:00.000Z')) throw new Error('6.5h gap guard rejected 6h35m gap');
+    if (!findFleetGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:20:00.000Z' }], '2099-11-15T14:23:00.000Z')) throw new Error('4m fleet guard failed to catch 3m conflict');
+    if (findFleetGapConflict([{ slug: 'x1', channel: 'UC1', state: 'staged', publishAt: '2099-11-15T14:20:00.000Z' }], '2099-11-15T14:24:00.000Z')) throw new Error('4m fleet guard rejected 4m gap');
     const sampleRows = [{ slug: 's1', channel: 'UC1', state: 'uploaded', title: 'Secret   Portal  Fix', sha256: 'abc', campaign: '802cf95a' }];
     if (findDuplicateUpload(sampleRows, { slug: 's2', channel: 'UC1', title: 'secret portal fix', sha256: 'def' })?.reason !== 'channel+title') throw new Error('dup title guard');
     if (findDuplicateUpload(sampleRows, { slug: 's2', channel: 'UC2', title: 'Other', sha256: 'abc' })?.reason !== 'sha256') throw new Error('dup sha256 guard');
