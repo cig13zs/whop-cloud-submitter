@@ -343,7 +343,7 @@ fc376eda5255 submitted
 cd7a284e8fc6 submitted
 a5b73fa4c72e watching
 78c83ddf2fc1 watching
-96c2cc54afd2 queued
+96c2cc54afd2 submitted
 2607e5152f1b watching
 4bb096ea3186 watching
 14f7e1b333ed watching
