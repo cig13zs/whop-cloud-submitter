@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { sealBytes } from './crypt.mjs';
 import { assetName, thumbAssetName } from './upload.mjs';
 import { loadJobs, allItems, updateItem, ROOT as YTQ_ROOT } from '../../../tools/ytq/lib.mjs';
+import { loadConfig, JOBS } from '../../../tools/ytq/lib.mjs';
+import { checkClaimedItem, withQueueClaim } from '../../../tools/ytq/publish-guard.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const FILE = path.join(DIR, 'uploads.json');
@@ -145,6 +147,14 @@ function stage(slugs, force) {
   pullAndOpen();
   const list = rows();
   const items = allItems(loadJobs());
+  if (!Array.isArray(list) || list.length===0) throw Error('Missing cloud occupancy. Reconcile the ledger before staging.');
+  if (new Set(slugs).size !== slugs.length) throw Error('Repeated staging slug. No media sent.');
+  const cfg=loadConfig();
+  for(const slug of slugs){
+    const row=items.find(o=>o.slug===slug);
+    if(!row)throw Error('Unknown local slug: '+slug);
+    checkClaimedItem(row,{cloud:list,cfg});
+  }
   try { sh('gh', ['release', 'view', 'yt-media', '-R', REPO]); }
   catch { sh('gh', ['release', 'create', 'yt-media', '--draft', '--title', 'yt-media', '--notes', 'Encrypted clip files for upload.mjs. Draft: never public.', '-R', REPO]); }
   const newChannels = new Set();
@@ -160,6 +170,7 @@ function stage(slugs, force) {
 
     const fileBytes = readFileSync(it.file);
     const sha256 = sha256Hex(fileBytes);
+    if (it.media_sha256!==sha256) throw Error(slug+': media changed during staging');
     const dup = findDuplicateUpload(list, { slug, channel: it.channel_id, title: it.title, sha256 });
     if (dup && !(force && dup.reason === 'slug')) {
       throw new Error(`${slug}: duplicate (${dup.reason}) of uploads.json row ${dup.row.slug} (${dup.row.state}, ${dup.row.channel}); refusing stage`);
@@ -207,7 +218,9 @@ function stage(slugs, force) {
 
     list.push({ slug, channel: it.channel_id, title: it.title, description: it.description || '',
       categoryId: it.categoryId || categoryForCampaign(it.campaign), defaultLanguage: 'en', defaultAudioLanguage: 'en',
-      publishAt: pubAt, sha256,
+      publishAt: pubAt, sha256, daily_ceiling: cfg.channels[it.channel_id]?.max_per_channel_24h===1?1:2,
+      ...(it.moment_spans?.length?{moment_spans:it.moment_spans}:{}),
+      ...(it.scene_review?{scene_review:it.scene_review}:{}),
       ...(thumbMime ? { thumbnail: thumbMime } : {}),
       campaign: it.campaign || null, state: 'staged', staged_at: new Date().toISOString() });
     writeFileSync(FILE, JSON.stringify(list, null, 1) + '\n');
@@ -257,6 +270,6 @@ try {
     if (parseRssEntries('<feed><entry><yt:videoId>vid12345678</yt:videoId><title>Boss &amp; Portal</title><published>2026-11-26T00:00:00Z</published></entry></feed>')[0]?.title !== 'Boss & Portal') throw new Error('rss parse');
     console.log('stage selftest ok');
   }
-  else if (cmd && !cmd.startsWith('-')) stage([cmd, ...rest].filter(s => !s.startsWith('-')), rest.includes('--force'));
+  else if (cmd && !cmd.startsWith('-')) withQueueClaim(JOBS,()=>stage([cmd, ...rest].filter(s => !s.startsWith('-')), rest.includes('--force')));
   else throw new Error('usage: node stage.mjs <slug...> [--force] | sync | list | selftest');
 } catch (e) { console.error(e.message); process.exitCode = 1; }

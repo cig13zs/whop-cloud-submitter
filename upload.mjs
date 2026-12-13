@@ -12,7 +12,7 @@
 //   node upload.mjs selftest      offline test with a fake YouTube
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { publicEncrypt } from 'node:crypto';
+import { createHash, publicEncrypt } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,9 +39,37 @@ export const thumbAssetName = slug => `${slug}.thumb.enc`;
 const normTitle = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const pacificDay = ms => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
 
+// Resolve both native schedules and the separate private-to-public queue before an insert.
+export function paceReason(row,rows,flips){
+  const at=Date.parse(row.publishAt),ch=row.channel;
+  const day=ms=>Math.floor((ms+28800000)/86400000);
+  if(!Number.isFinite(at)||!ch||row.pace_hold)return 'invalid or held slot';
+  const key=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const scene=row.scene_review;
+  if(scene&&(!key(scene.scene)||!key(scene.payoff)))return 'incomplete scene review';
+  if(scene&&rows.some(o=>o!==row&&o.scene_review&&key(o.scene_review.scene)===key(scene.scene)&&
+    key(o.scene_review.payoff)===key(scene.payoff)))return 'same scene and payoff';
+  const times=new Set();
+  for(const o of rows){
+    if(o===row||o.channel!==ch||o.pace_hold||['withdrawn','cancelled','missed','failed'].includes(o.state))continue;
+    const t=Date.parse(o.publishAt);
+    if(Number.isFinite(t))times.add(t);
+    else if(['uploaded','staged'].includes(o.state))return 'incomplete schedule';
+  }
+  for(const o of Object.values(flips)){
+    if(o.channel!==ch)continue;
+    const t=Date.parse(/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(o.at)?o.at.replace(' ','T')+':00+08:00':o.at);
+    if(!Number.isFinite(t))return 'unreadable private schedule';
+    times.add(t);
+  }
+  const limit=row.daily_ceiling===1?1:2;
+  if([...times].filter(t=>day(t)===day(at)).length>=limit)return 'channel day full';
+  if([...times].some(t=>Math.abs(t-at)<(limit===1?20:11.5)*3600000))return 'channel spacing';
+  return null;
+}
 // One pass over uploads.json rows: { slug, channel, title, description, publishAt, categoryId?, state, ... }
 // states: staged -> uploaded (video_id) -> live, or failed / locked / missed.
-export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sleepMs, maxPerRun = MAX_PER_RUN, maxLeadMs = MAX_LEAD_MS, minChGapMs = MIN_CHANNEL_UPLOAD_GAP_MS } = {}) {
+export async function pass(rows, { now = Date.now(), io, flips, dry = false, sleep = sleepMs, maxPerRun = MAX_PER_RUN, maxLeadMs = MAX_LEAD_MS, minChGapMs = MIN_CHANNEL_UPLOAD_GAP_MS } = {}) {
   const log = [], fatal = [];
   const today = pacificDay(now);
   let used = rows.filter(r => r.uploaded_at && pacificDay(Date.parse(r.uploaded_at)) === today).length;
@@ -57,6 +85,17 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
 
   // 2) Upload staged rows, earliest slot first — anti-burst paced (<24h lead, max 1/channel/run, max 3/run, >=4h channel gap).
   for (const r of rows.filter(r => r.state === 'staged').sort((a, b) => Date.parse(a.publishAt) - Date.parse(b.publishAt))) {
+    // A prior acknowledgement outranks a stale queue label. Preserve media for reconciliation.
+    if(r.video_id || r.uploaded_at){
+      r.state='locked';r.error='Prior upload evidence on a staged row. Verify the native video before retry.';
+      fatal.push(r.slug+': '+r.error);continue;
+    }
+    const sameMedia=r.sha256&&rows.find(x=>x!==r&&x.sha256===r.sha256&&
+      (x.pace_hold||x.video_id||x.uploaded_at||!['failed','withdrawn','cancelled','missed'].includes(x.state)));
+    if(sameMedia){
+      fatal.push(r.slug+': repeated media with '+sameMedia.slug+'; reconcile before upload');
+      continue;
+    }
     const at = Date.parse(r.publishAt);
     if (!(at > now + MIN_LEAD_MS)) { r.state = 'missed'; fatal.push(`${r.slug}: publishAt ${r.publishAt} passed before upload; restage it on a later slot`); continue; }
     if (at - now > maxLeadMs) { log.push(`${r.slug}: waiting (${Math.round((at - now) / 3600e3)}h ahead > ${Math.round(maxLeadMs / 3600e3)}h lead window)`); continue; }
@@ -67,22 +106,26 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
     if (lastChUp && now - lastChUp < minChGapMs) { log.push(`${r.slug}: channel ${r.channel} uploaded ${Math.round((now - lastChUp) / 60e3)}m ago (<${Math.round(minChGapMs / 3600e3)}h gap); waiting`); continue; }
     const dupRow = rows.find(x => x !== r && x.video_id && x.channel === r.channel && (x.slug === r.slug || normTitle(x.title) === normTitle(r.title)));
     if (dupRow) { r.state = 'withdrawn'; r.error = `dedup: already uploaded as ${dupRow.video_id} (${dupRow.slug})`; log.push(`${r.slug}: skipped duplicate row of ${dupRow.video_id}`); continue; }
+    const reason=flips!==undefined?paceReason(r,rows,flips):null;
+    if(reason||r.pace_hold){fatal.push(r.slug+': '+(reason||'held'));continue}
     if (dry) { log.push(`DRY ${r.slug} -> ${r.channel} at ${r.publishAt}`); runUploaded++; chUploadedThisRun.add(r.channel); continue; }
     if (io.findExisting) {
       try {
         const existingId = await io.findExisting(r.channel, r.title);
         if (existingId) {
-          Object.assign(r, { state: 'uploaded', video_id: existingId, uploaded_at: r.uploaded_at || new Date(now).toISOString(), error: null });
-          chUploadedThisRun.add(r.channel);
-          log.push(`${r.slug}: idempotency guard adopted existing YouTube video ${existingId} on ${r.channel}; skipped duplicate insert`);
-          try { io.deleteAsset(assetName(r.slug)); } catch { /* harmless */ }
+          Object.assign(r,{state:'locked',candidate_video_id:existingId,error:'Title match requires native identity and time reconciliation'});
+          fatal.push(r.slug+': '+r.error);
           continue;
         }
-      } catch (e) { log.push(`${r.slug}: pre-upload dedupe check skipped (${e.message})`); }
+      } catch (e) { fatal.push(r.slug+': native duplicate check unavailable, no insert attempted'); continue; }
     }
     try {
       if (runUploaded > 0 && sleep) await sleep(20_000 + Math.floor(Math.random() * 25_000));
       const bytes = openBytes(io.download(assetName(r.slug)));
+      if(r.sha256&&createHash('sha256').update(bytes).digest('hex')!==r.sha256){
+        r.state='locked';r.error='The media does not match the staged hash';
+        fatal.push(r.slug+': '+r.error);continue;
+      }
       const video = await io.insert(r.channel, {
         snippet: {
           title: r.title,
@@ -93,9 +136,13 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
         },
         status: { privacyStatus: 'private', publishAt: new Date(at).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: false },
       }, bytes);
-      if (!video?.id) throw new Error('no video id in the upload response');
+      if (!video?.id) throw Object.assign(new Error('no video id in the upload response'),{uncertainInsert:true});
       if (process.env.GITHUB_ACTIONS) console.log(`::add-mask::${video.id}`); // public log, like run.mjs
-      if (Date.parse(video.status?.publishAt) !== at) throw new Error(`publishAt read back ${video.status?.publishAt}, wanted ${r.publishAt}`);
+      if (Date.parse(video.status?.publishAt) !== at) {
+        Object.assign(r,{video_id:video.id,uploaded_at:new Date(now).toISOString(),state:'locked',
+          error:'publishAt read back did not match the requested slot. Reconcile the returned ID.'});
+        used++;runUploaded++;chUploadedThisRun.add(r.channel);fatal.push(r.slug+': '+r.error);continue;
+      }
       Object.assign(r, { state: 'uploaded', video_id: video.id, uploaded_at: new Date(now).toISOString(), error: null });
       used++;
       runUploaded++;
@@ -115,6 +162,10 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
       }
       try { io.deleteAsset(assetName(r.slug)); } catch (e) { log.push(`${r.slug}: asset delete failed (${e.message}); harmless`); }
     } catch (e) {
+      if(e.uncertainInsert){
+        r.state='locked';r.error='Upload outcome unknown. Reconcile native ID before retry.';
+        fatal.push(r.slug+': '+r.error);continue;
+      }
       r.attempts = (r.attempts || 0) + 1;
       r.error = e.message;
       if (/quotaExceeded|dailyLimitExceeded|uploadLimitExceeded/i.test(e.message)) { log.push(`${r.slug}: ${e.message}; stopping this pass`); break; }
@@ -125,7 +176,7 @@ export async function pass(rows, { now = Date.now(), io, dry = false, sleep = sl
 
   // 3) Register VIDEOID=CAMPAIGN (register/*.txt) so the runner watches the private video and submits it the run it
   // goes public. 11-23: without this a cloud upload on a channel with no map rule went public and was never submitted.
-  for (const r of rows.filter(r => r.video_id && r.campaign && !r.registered)) {
+  for (const r of rows.filter(r => r.video_id && r.campaign && !r.registered && !['locked','withdrawn','cancelled','failed','missed'].includes(r.state))) {
     if (dry) { log.push(`DRY register ${r.slug}`); continue; }
     if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(r.campaign)) { fatal.push(`${r.slug}: campaign "${r.campaign}" is not a full CR campaign UUID; register it by hand`); continue; }
     try { io.register(r.video_id, r.campaign); r.registered = new Date(now).toISOString(); log.push(`${r.slug} registered for submit at go-live`); }
@@ -162,9 +213,13 @@ export const realIO = {
     const init = await ytFetch(channel, UPLOAD, { method: 'POST', body: JSON.stringify(body), headers: {
       'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(bytes.length) } });
     if (!init.ok) throw await apiError(init);
-    const put = await ytFetch(channel, init.headers.get('location'), { method: 'PUT', body: bytes, headers: { 'content-type': 'video/mp4' } });
-    if (!put.ok) throw await apiError(put);
-    return put.json();
+    try{
+      const put = await ytFetch(channel, init.headers.get('location'), { method: 'PUT', body: bytes, headers: { 'content-type': 'video/mp4' } });
+      if (!put.ok) throw await apiError(put);
+      const reply=await put.json();
+      if(!reply?.id)throw Error('Missing receipt');
+      return reply;
+    }catch(e){throw Object.assign(new Error('Cannot confirm media receipt'),{uncertainInsert:true});}
   },
   async setThumbnail(channel, videoId, bytes, mime = 'image/png') {
     const r = await ytFetch(channel, `${THUMB}${encodeURIComponent(videoId)}`, {
@@ -179,12 +234,16 @@ export const realIO = {
     return (await r.json()).items?.[0]?.status;
   },
   async findExisting(channel, title) {
-    if (!/^UC[\w-]{20,}$/.test(channel || '')) return null;
+    if (!/^UC[\w-]{20,}$/.test(channel || '')) throw Error('Invalid target channel');
     const uploadsPl = 'UU' + channel.slice(2);
     const r = await ytFetch(channel, `${YT}playlistItems?part=snippet&playlistId=${encodeURIComponent(uploadsPl)}&maxResults=25`);
-    if (!r.ok) return null;
+    if (!r.ok) throw Error('Could not verify uploads playlist: '+r.status);
     const want = normTitle(title);
-    const hit = (await r.json()).items?.find(it => normTitle(it?.snippet?.title) === want);
+    const body=await r.json();
+    if (!Array.isArray(body.items)) throw Error('Unverified uploads playlist response');
+    const hits=body.items.filter(it=>normTitle(it?.snippet?.title)===want);
+    if(hits.length>1 || (hits.length&&!hits[0]?.snippet?.resourceId?.videoId))throw Error('Ambiguous existing upload');
+    const hit=hits[0];
     return hit?.snippet?.resourceId?.videoId || null;
   },
 };
@@ -193,7 +252,9 @@ async function main(argv) {
   if (argv[0] === 'selftest') return selftest();
   if (!existsSync(FILE)) return console.log('no uploads.json; nothing staged');
   const rows = JSON.parse(readFileSync(FILE, 'utf8'));
-  const { log, fatal } = await pass(rows, { io: realIO, dry: argv.includes('--dry-run') });
+  const flips=JSON.parse(readFileSync(path.join(DIR,'queue.json'),'utf8'));
+  if(!flips||typeof flips!=='object'||Array.isArray(flips))throw Error('Missing private schedule');
+  const { log, fatal } = await pass(rows, { io: realIO, flips, dry: argv.includes('--dry-run') });
   for (const l of log) console.log(l);
   if (!argv.includes('--dry-run')) writeFileSync(FILE, JSON.stringify(rows, null, 1) + '\n');
   for (const f of fatal) console.log(`FATAL ${f}`);
@@ -268,7 +329,17 @@ async function selftest() {
   assert(f[0].state === 'failed' && r3.fatal.length === 1, 'third failure -> failed + fatal');
   const bad = [{ slug: 'a', channel: 'UC1', title: 'P', publishAt: iso(5), state: 'staged' }];
   await pass(bad, { now, io: { ...io, insert: async () => ({ id: 'x', status: { privacyStatus: 'private' } }) }, sleep: null });
-  assert(bad[0].state === 'staged' && /publishAt read back/.test(bad[0].error), 'a lost publishAt is an error, not success');
+  assert(bad[0].state === 'locked' && bad[0].video_id==='x' && /publishAt read back/.test(bad[0].error), 'an ambiguous schedule preserves its ID and cannot upload twice');
+  let tries=0;
+  const guarded={...io,insert:async()=>{tries++;throw Error('unexpected insert')}};
+  const make=()=>({slug:'a',channel:'UC1',title:'test',publishAt:iso(5),state:'staged'});
+  await pass(bad,{now,io:guarded,sleep:null});
+  await pass([make()],{now,io:{...guarded,findExisting:async()=>{throw Error('offline')}},sleep:null});
+  const corrupt={...make(),sha256:'a'.repeat(64)};
+  await pass([corrupt],{now,io:guarded,sleep:null});
+  const repeated=[{...make(),sha256:'b'.repeat(64)},{...make(),slug:'b',channel:'UC2',sha256:'b'.repeat(64)}];
+  await pass(repeated,{now,io:guarded,sleep:null});
+  assert(!tries&&corrupt.state==='locked','ambiguous responses, mismatched assets and repeated media never insert');
   const dry = [{ slug: 'a', channel: 'UC1', title: 'D', publishAt: iso(5), state: 'staged' }];
   sent.length = 0;
   await pass(dry, { now, io, dry: true, sleep: null });
@@ -296,7 +367,17 @@ async function selftest() {
   await pass(dupRows, { now, io: { ...io, findExisting: async (ch, t) => (ch === 'UC2' && t === 'Already Live' ? 'ytExist99' : null) }, sleep: null });
   assert(sent.length === 0, 'neither duplicate row nor existing YouTube title invokes insert');
   assert(dupRows[1].state === 'withdrawn' && /exist1/.test(dupRows[1].error), 'duplicate row withdrawn');
-  assert(dupRows[2].state === 'uploaded' && dupRows[2].video_id === 'ytExist99' && regs[0] === `ytExist99=${CAMP}`, 'existing YouTube video adopted and registered');
+  assert(dupRows[2].state === 'locked' && dupRows[2].candidate_video_id === 'ytExist99' && !regs.length, 'never register a title-only match');
+  const example={channel:'Z',publishAt:'2026-12-14T02:12:00Z'};
+  const sceneExample={...example,scene_review:{scene:'Street interview',payoff:'Missed high five'}};
+  assert(paceReason(sceneExample,[{...sceneExample,channel:'Y'}],{})==='same scene and payoff','cross-channel repeats are held');
+  assert(paceReason(example,[],{x:{channel:'Z',at:'2026-12-14 22:12'}})===null,'12 h spacing');
+  assert(paceReason(example,[],{x:{channel:'Z',at:'2026-12-14 21:30'}})==='channel spacing','private scheduler overlaps');
+  assert(paceReason(example,[{...example,publishAt:'2026-12-13T20:12:00Z'}],{x:{channel:'Z',at:'2026-12-14 22:12'}})==='channel day full','all schedules count');
+  assert(paceReason({...example,daily_ceiling:1},[],{x:{channel:'Z',at:'2026-12-14 22:12'}})==='channel day full','one per day stays tighter');
+  const pending=make();
+  await pass([pending],{now,io:{...io,insert:async()=>{throw Object.assign(new Error('transport'),{uncertainInsert:true})}},sleep:null});
+  assert(pending.state==='locked','transport ambiguity prevents automatic retry');
   console.log('upload selftest ok');
 }
 
