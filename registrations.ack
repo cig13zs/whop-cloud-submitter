@@ -363,12 +363,12 @@ f4486bce4166 submitted
 fbfc4a5490c5 public, submitting
 76a35ebccd3d watching
 d873b063c740 watching
-58e03783ef53 watching
-498fb98a3c1c watching
+58e03783ef53 submitted
+498fb98a3c1c submitted
 4ebf36ee43ca queued
 f500e73a1863 watching
 3f4b68898f5a watching
-8eee392acba5 watching
+8eee392acba5 submitted
 ea756e988427 submitted
 c866a825228c submitted
 aabe084398a7 submitted
