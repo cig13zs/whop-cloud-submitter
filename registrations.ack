@@ -31,16 +31,16 @@ a1ed9fcab13d submitted
 2ae8a0b4b895 submitted
 844fe70a6263 submitted
 4be7905f7d6f submitted
-df82fece6a08 pending, retried next run
+df82fece6a08 watching
 e1fdcb609e94 submitted
 2204228e79f2 submitted
-7ed68b06563e pending, retried next run
+7ed68b06563e REJECTED Content Rewards does not know that campaign id
 0046ad91247d submitted
-b2d6e0389acd pending, retried next run
+b2d6e0389acd watching
 83a2831595d5 submitted
-a1259128aad6 pending, retried next run
-1c58dd99b1c2 pending, retried next run
-495b8811c7b0 pending, retried next run
+a1259128aad6 watching
+1c58dd99b1c2 REJECTED Content Rewards does not know that campaign id
+495b8811c7b0 REJECTED Content Rewards does not know that campaign id
 8956f50e3ace submitted
 6151fa765251 submitted
 ae064079a38b submitted
