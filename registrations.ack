@@ -424,7 +424,7 @@ d5074eadc827 submitted
 9464f1ae3d8e submitted
 99e0fcee473b submitted
 62805ccd5b94 submitted
-e730766c8f91 public, submitting
+e730766c8f91 MISSED: public past 28 min without a submit
 9abb3314c470 submitted
 6fb2e516c5f4 watching
 4babe345f459 watching
