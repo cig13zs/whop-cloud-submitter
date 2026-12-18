@@ -28,7 +28,7 @@ const YT = 'https://www.googleapis.com/youtube/v3/';
 // use (Google's quota guide, updated 2026-11-12). 40/day supports 10+/day across multiple Google accounts.
 const PER_DAY = Number(process.env.UPLOADS_PER_DAY || 40);
 const MAX_PER_RUN = Number(process.env.MAX_UPLOADS_PER_RUN || 3);
-const MAX_LEAD_MS = Number(process.env.MAX_UPLOAD_LEAD_H || 24) * 3600e3; // keep >24h rows staged in yt-media until <24h before publishAt
+const MAX_LEAD_MS = Number(process.env.MAX_UPLOAD_LEAD_H || 3) * 3600e3; // keep >3h rows in encrypted GitHub yt-media bank; upload to YouTube on the day itself (<=3h before publishAt)
 const MIN_CHANNEL_UPLOAD_GAP_MS = Number(process.env.MIN_CHANNEL_UPLOAD_GAP_H || 4) * 3600e3;
 const MIN_LEAD_MS = 20 * 60e3; // YouTube rejects a publishAt in the past; don't race one that is minutes away
 const LOCK_AFTER_MS = 15 * 60e3;
