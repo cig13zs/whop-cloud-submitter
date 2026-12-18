@@ -62,9 +62,9 @@ export function paceReason(row,rows,flips){
     if(!Number.isFinite(t))return 'unreadable private schedule';
     times.add(t);
   }
-  const limit=row.daily_ceiling===1?1:2;
+  const limit=row.daily_ceiling===1?1:row.daily_ceiling===3?3:2;
   if([...times].filter(t=>day(t)===day(at)).length>=limit)return 'channel day full';
-  if([...times].some(t=>Math.abs(t-at)<(limit===1?20:11.5)*3600000))return 'channel spacing';
+  if([...times].some(t=>Math.abs(t-at)<(limit===1?20:limit===3?6.5:11.5)*3600000))return 'channel spacing';
   return null;
 }
 // One pass over uploads.json rows: { slug, channel, title, description, publishAt, categoryId?, state, ... }

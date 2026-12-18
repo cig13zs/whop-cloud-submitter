@@ -218,7 +218,7 @@ function stage(slugs, force) {
 
     list.push({ slug, channel: it.channel_id, title: it.title, description: it.description || '',
       categoryId: it.categoryId || categoryForCampaign(it.campaign), defaultLanguage: 'en', defaultAudioLanguage: 'en',
-      publishAt: pubAt, sha256, daily_ceiling: cfg.channels[it.channel_id]?.max_per_channel_24h===1?1:2,
+      publishAt: pubAt, sha256, daily_ceiling: Math.min(3, Math.max(1, Number(cfg.channels[it.channel_id]?.max_per_channel_24h || 2))),
       ...(it.moment_spans?.length?{moment_spans:it.moment_spans}:{}),
       ...(it.scene_review?{scene_review:it.scene_review}:{}),
       ...(thumbMime ? { thumbnail: thumbMime } : {}),
