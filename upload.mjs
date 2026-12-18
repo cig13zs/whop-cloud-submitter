@@ -280,11 +280,11 @@ async function selftest() {
   const CAMP = 'de2b2ee3-bb22-453e-ae1a-c07bf89c5ef4';
   const iso = h => new Date(now + h * 3600e3).toISOString();
   const rows = [
-    { slug: 'b', channel: 'UC2', title: 'B', publishAt: iso(12), state: 'staged' },
-    { slug: 'a', channel: 'UC1', title: 'A', publishAt: iso(6), state: 'staged', campaign: CAMP },
-    { slug: 'a2', channel: 'UC1', title: 'A2 same ch', publishAt: iso(18), state: 'staged' },
-    { slug: 'far', channel: 'UC3', title: 'Far 48h', publishAt: iso(48), state: 'staged' },
-    { slug: 'pre', channel: 'UC1', state: 'uploaded', video_id: 'pre1', publishAt: iso(3), campaign: 'de2b2ee3' },
+    { slug: 'b', channel: 'UC2', title: 'B', publishAt: iso(2), state: 'staged' },
+    { slug: 'a', channel: 'UC1', title: 'A', publishAt: iso(1), state: 'staged', campaign: CAMP },
+    { slug: 'a2', channel: 'UC1', title: 'A2 same ch', publishAt: iso(2.5), state: 'staged' },
+    { slug: 'far', channel: 'UC3', title: 'Far 8h', publishAt: iso(8), state: 'staged' },
+    { slug: 'pre', channel: 'UC1', state: 'uploaded', video_id: 'pre1', publishAt: iso(1.5), campaign: 'de2b2ee3' },
     { slug: 'late', channel: 'UC1', title: 'L', publishAt: iso(0.1), state: 'staged' },
     { slug: 'old', channel: 'UC1', state: 'uploaded', video_id: 'old1', publishAt: iso(-1) },
     { slug: 'stuck', channel: 'UC1', state: 'uploaded', video_id: 'stuck1', publishAt: iso(-1) },
@@ -294,9 +294,9 @@ async function selftest() {
   const by = s => rows.find(r => r.slug === s);
   assert(sent.length === 2 && sent[0].body.snippet.title === 'A' && sent[1].body.snippet.title === 'B', 'uploads earliest slot first across channels');
   assert(by('a2').state === 'staged', 'enforces max 1 upload per channel per run');
-  assert(by('far').state === 'staged', 'holds >24h lead rows staged until inside lead window');
+  assert(by('far').state === 'staged', 'holds >3h lead rows staged in GitHub bank until day-of window');
   assert(sent[0].bytes.equals(mp4), 'decrypts the asset before upload');
-  assert(sent[0].body.status.privacyStatus === 'private' && sent[0].body.status.publishAt === iso(6), 'scheduled private with publishAt');
+  assert(sent[0].body.status.privacyStatus === 'private' && sent[0].body.status.publishAt === iso(1), 'scheduled private with publishAt');
   assert(sent[0].body.status.containsSyntheticMedia === false && sent[0].body.status.selfDeclaredMadeForKids === false, 'altered + kids off');
   assert(sent[0].body.snippet.defaultLanguage === 'en' && sent[0].body.snippet.defaultAudioLanguage === 'en', 'defaults to English language/audio tags');
   assert(by('a').state === 'uploaded' && by('a').video_id === 'vid1', 'records the video id');
@@ -312,27 +312,27 @@ async function selftest() {
   assert(by('a2').state === 'staged', 'enforces 4h channel upload gap on immediate retry');
 
   // per-run anti-burst cap & daily budget, quota stop, retries
-  const burst = Array.from({ length: 5 }, (_, i) => ({ slug: 'c', channel: `UCB${i}`, title: `B${i}`, publishAt: iso(5 + i), state: 'staged' }));
+  const burst = Array.from({ length: 5 }, (_, i) => ({ slug: 'c', channel: `UCB${i}`, title: `B${i}`, publishAt: iso(1 + i * 0.25), state: 'staged' }));
   sent.length = 0;
   await pass(burst, { now, io, sleep: null });
   assert(sent.length === 3, 'stops at 3 uploads per run by default');
-  const many = Array.from({ length: PER_DAY + 2 }, (_, i) => ({ slug: 'c', channel: `UCD${i}`, title: `C${i}`, publishAt: iso(5 + (i % 12)), state: 'staged' }));
+  const many = Array.from({ length: PER_DAY + 2 }, (_, i) => ({ slug: 'c', channel: `UCD${i}`, title: `C${i}`, publishAt: iso(1 + (i % 8) * 0.2), state: 'staged' }));
   sent.length = 0;
   await pass(many, { now, io, sleep: null, maxPerRun: PER_DAY + 5 });
   assert(sent.length === PER_DAY, `stops at ${PER_DAY} uploads per Pacific day`);
-  const q = [{ slug: 'a', channel: 'UC1', title: 'Q1', publishAt: iso(5), state: 'staged' }, { slug: 'b', channel: 'UC2', title: 'Q2', publishAt: iso(6), state: 'staged' }];
+  const q = [{ slug: 'a', channel: 'UC1', title: 'Q1', publishAt: iso(1), state: 'staged' }, { slug: 'b', channel: 'UC2', title: 'Q2', publishAt: iso(2), state: 'staged' }];
   let calls = 0;
   await pass(q, { now, io: { ...io, insert: async () => { calls++; throw new Error('403 quotaExceeded'); } }, sleep: null });
   assert(calls === 1 && q[0].state === 'staged', 'quotaExceeded stops the pass and keeps the row staged');
-  const f = [{ slug: 'a', channel: 'UC1', title: 'F', publishAt: iso(5), state: 'staged', attempts: 2 }];
+  const f = [{ slug: 'a', channel: 'UC1', title: 'F', publishAt: iso(1), state: 'staged', attempts: 2 }];
   const r3 = await pass(f, { now, io: { ...io, insert: async () => { throw new Error('500 backendError'); } }, sleep: null });
   assert(f[0].state === 'failed' && r3.fatal.length === 1, 'third failure -> failed + fatal');
-  const bad = [{ slug: 'a', channel: 'UC1', title: 'P', publishAt: iso(5), state: 'staged' }];
+  const bad = [{ slug: 'a', channel: 'UC1', title: 'P', publishAt: iso(1), state: 'staged' }];
   await pass(bad, { now, io: { ...io, insert: async () => ({ id: 'x', status: { privacyStatus: 'private' } }) }, sleep: null });
   assert(bad[0].state === 'locked' && bad[0].video_id==='x' && /publishAt read back/.test(bad[0].error), 'an ambiguous schedule preserves its ID and cannot upload twice');
   let tries=0;
   const guarded={...io,insert:async()=>{tries++;throw Error('unexpected insert')}};
-  const make=()=>({slug:'a',channel:'UC1',title:'test',publishAt:iso(5),state:'staged'});
+  const make=()=>({slug:'a',channel:'UC1',title:'test',publishAt:iso(1),state:'staged'});
   await pass(bad,{now,io:guarded,sleep:null});
   await pass([make()],{now,io:{...guarded,findExisting:async()=>{throw Error('offline')}},sleep:null});
   const corrupt={...make(),sha256:'a'.repeat(64)};
@@ -340,7 +340,7 @@ async function selftest() {
   const repeated=[{...make(),sha256:'b'.repeat(64)},{...make(),slug:'b',channel:'UC2',sha256:'b'.repeat(64)}];
   await pass(repeated,{now,io:guarded,sleep:null});
   assert(!tries&&corrupt.state==='locked','ambiguous responses, mismatched assets and repeated media never insert');
-  const dry = [{ slug: 'a', channel: 'UC1', title: 'D', publishAt: iso(5), state: 'staged' }];
+  const dry = [{ slug: 'a', channel: 'UC1', title: 'D', publishAt: iso(1), state: 'staged' }];
   sent.length = 0;
   await pass(dry, { now, io, dry: true, sleep: null });
   assert(sent.length === 0 && dry[0].state === 'staged', 'dry run uploads nothing');
@@ -348,19 +348,19 @@ async function selftest() {
   const thumbBytes = Buffer.from('fake png bytes');
   assets[thumbAssetName('a')] = sealBytes(thumbBytes);
   const thumbs = [];
-  const tRow = [{ slug: 'a', channel: 'UC1', title: 'T', publishAt: iso(5), state: 'staged', thumbnail: 'image/png' }];
+  const tRow = [{ slug: 'a', channel: 'UC1', title: 'T', publishAt: iso(1), state: 'staged', thumbnail: 'image/png' }];
   await pass(tRow, { now, io: { ...io, setThumbnail: async (ch, id, b, m) => thumbs.push({ ch, id, b, m }) }, sleep: null });
   assert(tRow[0].state === 'uploaded' && tRow[0].thumbnail_applied === true && thumbs.length === 1 && thumbs[0].b.equals(thumbBytes) && deleted.includes(thumbAssetName('a')), 'applies custom thumbnail and deletes thumb asset');
   assets[thumbAssetName('b')] = sealBytes(thumbBytes);
-  const tFail = [{ slug: 'b', channel: 'UC2', title: 'T2', publishAt: iso(5), state: 'staged', thumbnail: 'image/png' }];
+  const tFail = [{ slug: 'b', channel: 'UC2', title: 'T2', publishAt: iso(1), state: 'staged', thumbnail: 'image/png' }];
   await pass(tFail, { now, io: { ...io, setThumbnail: async () => { throw new Error('403 forbidden phone verify'); } }, sleep: null });
   assert(tFail[0].state === 'uploaded' && /403 forbidden/.test(tFail[0].thumbnail_error), 'thumbnail 403 is non-fatal so video still schedules');
   // idempotency guards: duplicate staged row + already-on-YouTube title check
   sent.length = 0;
   const dupRows = [
-    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(5), state: 'uploaded', video_id: 'exist1' },
-    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(5), state: 'staged' },
-    { slug: 'dup2', channel: 'UC2', title: 'Already Live', publishAt: iso(6), state: 'staged', campaign: CAMP },
+    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(1), state: 'uploaded', video_id: 'exist1' },
+    { slug: 'dup1', channel: 'UC1', title: 'Same Clip', publishAt: iso(1), state: 'staged' },
+    { slug: 'dup2', channel: 'UC2', title: 'Already Live', publishAt: iso(2), state: 'staged', campaign: CAMP },
   ];
   assets[assetName('dup2')] = sealBytes(mp4);
   regs.length = 0;
@@ -375,6 +375,7 @@ async function selftest() {
   assert(paceReason(example,[],{x:{channel:'Z',at:'2026-12-14 21:30'}})==='channel spacing','private scheduler overlaps');
   assert(paceReason(example,[{...example,publishAt:'2026-12-13T20:12:00Z'}],{x:{channel:'Z',at:'2026-12-14 22:12'}})==='channel day full','all schedules count');
   assert(paceReason({...example,daily_ceiling:1},[],{x:{channel:'Z',at:'2026-12-14 22:12'}})==='channel day full','one per day stays tighter');
+  assert(paceReason({...example,daily_ceiling:3},[{...example,publishAt:'2026-12-13T19:00:00Z'}],{x:{channel:'Z',at:'2026-12-14 22:12'}})===null,'three per day exception allows 3rd slot with >=6.5h spacing');
   const pending=make();
   await pass([pending],{now,io:{...io,insert:async()=>{throw Object.assign(new Error('transport'),{uncertainInsert:true})}},sleep:null});
   assert(pending.state==='locked','transport ambiguity prevents automatic retry');
