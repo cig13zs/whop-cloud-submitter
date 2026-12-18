@@ -140,7 +140,7 @@ function sealAndPush(msg) {
   for (let i = 0; i < 3; i++) { try { sh('git', ['pull', '-q', '--rebase', '--autostash']); sh('git', ['push', '-q']); return; } catch (e) { if (i === 2) throw e; } }
 }
 
-function stage(slugs, force) {
+function stage(slugs, force, scheduled = false) {
   if (!force && sh('gh', ['variable', 'get', 'UPLOAD_ON', '-R', REPO]).toLowerCase() !== 'true') {
     throw new Error('UPLOAD_ON is not true (API audit not through?): staging would strand clips. Use --force only for a test.');
   }
@@ -218,7 +218,7 @@ function stage(slugs, force) {
 
     list.push({ slug, channel: it.channel_id, title: it.title, description: it.description || '',
       categoryId: it.categoryId || categoryForCampaign(it.campaign), defaultLanguage: 'en', defaultAudioLanguage: 'en',
-      publishAt: pubAt, sha256, daily_ceiling: Math.min(3, Math.max(1, Number(cfg.channels[it.channel_id]?.max_per_channel_24h || 2))),
+      publishAt: pubAt, instant_public: !scheduled, sha256, daily_ceiling: Math.min(3, Math.max(1, Number(cfg.channels[it.channel_id]?.max_per_channel_24h || 2))),
       ...(it.moment_spans?.length?{moment_spans:it.moment_spans}:{}),
       ...(it.scene_review?{scene_review:it.scene_review}:{}),
       ...(thumbMime ? { thumbnail: thumbMime } : {}),
@@ -270,6 +270,6 @@ try {
     if (parseRssEntries('<feed><entry><yt:videoId>vid12345678</yt:videoId><title>Boss &amp; Portal</title><published>2026-11-26T00:00:00Z</published></entry></feed>')[0]?.title !== 'Boss & Portal') throw new Error('rss parse');
     console.log('stage selftest ok');
   }
-  else if (cmd && !cmd.startsWith('-')) withQueueClaim(JOBS,()=>stage([cmd, ...rest].filter(s => !s.startsWith('-')), rest.includes('--force')));
-  else throw new Error('usage: node stage.mjs <slug...> [--force] | sync | list | selftest');
+  else if (cmd && !cmd.startsWith('-')) withQueueClaim(JOBS,()=>stage([cmd, ...rest].filter(s => !s.startsWith('-')), rest.includes('--force'), rest.includes('--scheduled')));
+  else throw new Error('usage: node stage.mjs <slug...> [--force] [--scheduled] | sync | list | selftest');
 } catch (e) { console.error(e.message); process.exitCode = 1; }

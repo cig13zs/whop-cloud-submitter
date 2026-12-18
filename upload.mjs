@@ -29,6 +29,8 @@ const YT = 'https://www.googleapis.com/youtube/v3/';
 const PER_DAY = Number(process.env.UPLOADS_PER_DAY || 40);
 const MAX_PER_RUN = Number(process.env.MAX_UPLOADS_PER_RUN || 3);
 const MAX_LEAD_MS = Number(process.env.MAX_UPLOAD_LEAD_H || 3) * 3600e3; // keep >3h rows in encrypted GitHub yt-media bank; upload to YouTube on the day itself (<=3h before publishAt)
+const INSTANT_EARLY_MS = Number(process.env.INSTANT_EARLY_MIN || 15) * 60e3; // instant_public rows stay in encrypted GitHub bank until <=15m before target slot
+const INSTANT_LATE_MS = Number(process.env.INSTANT_LATE_H || 4) * 3600e3; // 4h grace for cron jitter before marking missed
 const MIN_CHANNEL_UPLOAD_GAP_MS = Number(process.env.MIN_CHANNEL_UPLOAD_GAP_H || 4) * 3600e3;
 const MIN_LEAD_MS = 20 * 60e3; // YouTube rejects a publishAt in the past; don't race one that is minutes away
 const LOCK_AFTER_MS = 15 * 60e3;
@@ -97,8 +99,14 @@ export async function pass(rows, { now = Date.now(), io, flips, dry = false, sle
       continue;
     }
     const at = Date.parse(r.publishAt);
-    if (!(at > now + MIN_LEAD_MS)) { r.state = 'missed'; fatal.push(`${r.slug}: publishAt ${r.publishAt} passed before upload; restage it on a later slot`); continue; }
-    if (at - now > maxLeadMs) { log.push(`${r.slug}: waiting (${Math.round((at - now) / 3600e3)}h ahead > ${Math.round(maxLeadMs / 3600e3)}h lead window)`); continue; }
+    const instant = Boolean(r.instant_public);
+    if (instant) {
+      if (now - at > INSTANT_LATE_MS) { r.state = 'missed'; fatal.push(`${r.slug}: instant slot ${r.publishAt} passed >${Math.round(INSTANT_LATE_MS / 3600e3)}h ago; restage it on a later slot`); continue; }
+      if (at - now > INSTANT_EARLY_MS) { log.push(`${r.slug}: holding privately in GitHub bank (${Math.round((at - now) / 60e3)}m until instant-public slot)`); continue; }
+    } else {
+      if (!(at > now + MIN_LEAD_MS)) { r.state = 'missed'; fatal.push(`${r.slug}: publishAt ${r.publishAt} passed before upload; restage it on a later slot`); continue; }
+      if (at - now > maxLeadMs) { log.push(`${r.slug}: waiting (${Math.round((at - now) / 3600e3)}h ahead > ${Math.round(maxLeadMs / 3600e3)}h lead window)`); continue; }
+    }
     if (used >= PER_DAY) { log.push(`${r.slug}: daily upload budget ${PER_DAY} used; next Pacific day`); continue; }
     if (runUploaded >= maxPerRun) { log.push(`${r.slug}: per-run anti-burst cap (${maxPerRun}) reached; next 30m tick`); continue; }
     if (chUploadedThisRun.has(r.channel)) { log.push(`${r.slug}: 1/channel/run cap on ${r.channel}; next tick`); continue; }
@@ -126,6 +134,9 @@ export async function pass(rows, { now = Date.now(), io, flips, dry = false, sle
         r.state='locked';r.error='The media does not match the staged hash';
         fatal.push(r.slug+': '+r.error);continue;
       }
+      const statusBody = instant
+        ? { privacyStatus: 'public', selfDeclaredMadeForKids: false, containsSyntheticMedia: false }
+        : { privacyStatus: 'private', publishAt: new Date(at).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: false };
       const video = await io.insert(r.channel, {
         snippet: {
           title: r.title,
@@ -134,20 +145,33 @@ export async function pass(rows, { now = Date.now(), io, flips, dry = false, sle
           defaultLanguage: r.defaultLanguage || 'en',
           defaultAudioLanguage: r.defaultAudioLanguage || 'en',
         },
-        status: { privacyStatus: 'private', publishAt: new Date(at).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: false },
+        status: statusBody,
       }, bytes);
       if (!video?.id) throw Object.assign(new Error('no video id in the upload response'),{uncertainInsert:true});
       if (process.env.GITHUB_ACTIONS) console.log(`::add-mask::${video.id}`); // public log, like run.mjs
-      if (Date.parse(video.status?.publishAt) !== at) {
-        Object.assign(r,{video_id:video.id,uploaded_at:new Date(now).toISOString(),state:'locked',
-          error:'publishAt read back did not match the requested slot. Reconcile the returned ID.'});
-        used++;runUploaded++;chUploadedThisRun.add(r.channel);fatal.push(r.slug+': '+r.error);continue;
+      if (instant) {
+        if (video.status?.privacyStatus && video.status.privacyStatus !== 'public') {
+          Object.assign(r,{video_id:video.id,uploaded_at:new Date(now).toISOString(),state:'locked',
+            error:`Direct instant-public upload read back as ${video.status.privacyStatus}. Reconcile the returned ID.`});
+          used++;runUploaded++;chUploadedThisRun.add(r.channel);fatal.push(r.slug+': '+r.error);continue;
+        }
+        Object.assign(r, { state: 'live', video_id: video.id, uploaded_at: new Date(now).toISOString(), error: null });
+        used++;
+        runUploaded++;
+        chUploadedThisRun.add(r.channel);
+        log.push(`${r.slug} published INSTANT PUBLIC ${video.id} on ${r.channel} (zero publishAt)`);
+      } else {
+        if (Date.parse(video.status?.publishAt) !== at) {
+          Object.assign(r,{video_id:video.id,uploaded_at:new Date(now).toISOString(),state:'locked',
+            error:'publishAt read back did not match the requested slot. Reconcile the returned ID.'});
+          used++;runUploaded++;chUploadedThisRun.add(r.channel);fatal.push(r.slug+': '+r.error);continue;
+        }
+        Object.assign(r, { state: 'uploaded', video_id: video.id, uploaded_at: new Date(now).toISOString(), error: null });
+        used++;
+        runUploaded++;
+        chUploadedThisRun.add(r.channel);
+        log.push(`${r.slug} uploaded ${video.id} on ${r.channel}, public at ${r.publishAt}`);
       }
-      Object.assign(r, { state: 'uploaded', video_id: video.id, uploaded_at: new Date(now).toISOString(), error: null });
-      used++;
-      runUploaded++;
-      chUploadedThisRun.add(r.channel);
-      log.push(`${r.slug} uploaded ${video.id} on ${r.channel}, public at ${r.publishAt}`);
       if (r.thumbnail && io.setThumbnail) {
         try {
           const tBytes = openBytes(io.download(thumbAssetName(r.slug)));
@@ -272,7 +296,7 @@ async function selftest() {
   const io = {
     download: n => { if (!assets[n]) throw new Error('no asset'); return assets[n]; },
     deleteAsset: n => deleted.push(n),
-    insert: async (ch, body, bytes) => { sent.push({ ch, body, bytes }); return { id: `vid${sent.length}`, status: { publishAt: body.status.publishAt } }; },
+    insert: async (ch, body, bytes) => { sent.push({ ch, body, bytes }); return { id: `vid${sent.length}`, status: { privacyStatus: body.status.privacyStatus, publishAt: body.status.publishAt } }; },
     status: async (ch, id) => ({ privacyStatus: id === 'old1' ? 'public' : 'private' }),
     register: (vid, campaign) => regs.push(`${vid}=${campaign}`),
   };
@@ -379,6 +403,22 @@ async function selftest() {
   const pending=make();
   await pass([pending],{now,io:{...io,insert:async()=>{throw Object.assign(new Error('transport'),{uncertainInsert:true})}},sleep:null});
   assert(pending.state==='locked','transport ambiguity prevents automatic retry');
+  // instant_public mode: holds privately in GitHub bank until <=15m before target slot, then uploads straight as public with zero publishAt
+  sent.length = 0;
+  regs.length = 0;
+  assets[assetName('inst-now')] = sealBytes(mp4);
+  assets[assetName('inst-wait')] = sealBytes(mp4);
+  assets[assetName('inst-late')] = sealBytes(mp4);
+  const instRows = [
+    { slug: 'inst-wait', channel: 'UC1', title: 'Wait', publishAt: iso(1), state: 'staged', instant_public: true, campaign: CAMP },
+    { slug: 'inst-now', channel: 'UC2', title: 'Now', publishAt: iso(0.1), state: 'staged', instant_public: true, campaign: CAMP },
+    { slug: 'inst-late', channel: 'UC3', title: 'Late', publishAt: iso(-5), state: 'staged', instant_public: true, campaign: CAMP },
+  ];
+  await pass(instRows, { now, io, sleep: null });
+  assert(instRows[0].state === 'staged', 'instant_public holds row privately >15m before slot');
+  assert(instRows[1].state === 'live' && sent.length === 1 && sent[0].body.status.privacyStatus === 'public' && !('publishAt' in sent[0].body.status), 'instant_public uploads direct public with zero publishAt');
+  assert(regs.length === 1 && instRows[1].registered, 'instant_public immediately registers VIDEOID=CAMPAIGN');
+  assert(instRows[2].state === 'missed', 'instant_public marks >4h overdue slot as missed');
   console.log('upload selftest ok');
 }
 
