@@ -395,7 +395,7 @@ ea54f7e48b27 watching
 b37f1d43a258 watching
 a1e615ea6c03 watching
 23a144c4fd98 submitted
-784f3fe053d3 watching
+784f3fe053d3 refused by Content Rewards
 fa04683c5b5d watching
 5d3e338d8853 submitted
 7b86a9ad3763 watching
