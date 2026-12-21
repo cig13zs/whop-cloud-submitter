@@ -906,8 +906,8 @@ async function submitClip(queue, state, now, io, vid, campaign, since) {
   const rec = (state[vid] ??= { campaign });
   if (res.stage === 'submitted') { rec.submitted = iso(Date.now()); delete rec.error; if (res.note) rec.note = res.note; if (res.receipt) rec.whop_receipt = res.receipt; }
   else { rec.error = `${res.stage}: ${res.error || ''}`.trim(); if (['unauthorized', 'blocked'].includes(res.stage)) io.fatal.push(`${vid}: ${rec.error}`); }
-  // Brand closed submissions: no retry can succeed, so stop retrying and stop failing the run (2026-11-29 worm).
-  if (res.stage === 'refused' && /SUBMISSIONS_ON_HOLD/.test(res.error || '')) { rec.submission_terminal = 'campaign closed submissions'; io.log(`${vid}: campaign closed submissions; not retried`); }
+  // Brand closed submissions or creator hit campaign post limit: no retry can succeed, so stop retrying and stop failing the run.
+  if (res.stage === 'refused' && /SUBMISSIONS_ON_HOLD|reached this campaign.?s post limit/i.test(res.error || '')) { rec.submission_terminal = /SUBMISSIONS_ON_HOLD/.test(res.error || '') ? 'campaign closed submissions' : 'campaign creator post limit reached'; io.log(`${vid}: ${rec.submission_terminal}; not retried`); }
   // Auto-submit of a public monitor / unregistered clip failed: hard fail (exit 1) so it is emailed while there is time.
   else if (res.stage !== 'submitted' && (queue[vid]?.mode === 'monitor' || (!queue[vid] && rec.unmapped_public_at))) {
     if (await dead(campaign, state, io)) deadWarn(io, vid, campaign, 'auto-submit failed for public clip');
