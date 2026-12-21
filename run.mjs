@@ -638,7 +638,7 @@ async function open(campaign, state, io) {
   if (!(campaign in io.caps)) {
     let limit;
     try { limit = await net.cap(campaign); } catch (e) { io.log(`cap lookup ${campaign} failed (${e.message}): holding its clips, retry next run`); return io.caps[campaign] = false; }
-    const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted).length;
+    const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted && !r.deleted_on_cr).length;
     io.caps[campaign] = limit == null || used < limit;
     if (!io.caps[campaign]) io.log(`holding ${campaign} clips private: campaign paused or at its cap (${used}/${limit})`);
   }
@@ -654,7 +654,7 @@ async function dead(campaign, state, io) {
   if (!(campaign in io.dead)) {
     try {
       const limit = await net.cap(campaign);
-      const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted).length;
+      const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted && !r.deleted_on_cr).length;
       io.dead[campaign] = limit === 0 || (limit != null && used >= limit);
     } catch (e) { io.log(`dead-campaign lookup ${campaign} failed (${e.message}): treating as live`); io.dead[campaign] = false; }
   }
@@ -875,7 +875,7 @@ export async function candidates(queue, state, now, io) {
 
 export async function plan(queue, state, now, io) {
   const used = {}, todo = [];
-  for (const r of Object.values(state)) if (r.submitted) used[r.campaign] = (used[r.campaign] || 0) + 1;
+  for (const r of Object.values(state)) if (r.submitted && !r.deleted_on_cr) used[r.campaign] = (used[r.campaign] || 0) + 1;
   const found = [...(await candidates(queue, state, now, io))].sort((a, b) => a[1][1] - b[1][1]);
   for (const [vid, [campaign, since]] of found) {
     if (state[vid]?.submitted || state[vid]?.submission_terminal) continue;
