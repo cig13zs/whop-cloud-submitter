@@ -375,11 +375,15 @@ export async function readReceipts(account = 'ronthegoat') {
   throw new Error('receipt pagination exceeded 20 pages');
 }
 
-export function reconcileReceipts(queue, state, rows) {
+export function reconcileReceipts(queue, state, rows, { pruneAccounts = [] } = {}) {
   let changed = 0;
+  const liveReceiptIds = new Set();
+  const liveVids = new Set();
   for (const r of rows) {
+    if (r.id) liveReceiptIds.add(r.id);
     const post = r.socialMediaPost;
     const vid = post?.platform && post.platform !== 'youtube' ? socialEntry(post.postUrl || '')?.key : post?.postId;
+    if (vid) liveVids.add(vid);
     if (!vid || !r.campaignId || !r.id || !r.createdAt) continue;
     const q = queue[vid];
     const channel = q?.channel || q?.source_channel || state[vid]?.source_channel;
@@ -387,7 +391,9 @@ export function reconcileReceipts(queue, state, rows) {
       || (!q && state[vid]?.campaign && state[vid].campaign !== r.campaignId)) continue;
     const rec = state[vid] ??= { campaign: r.campaignId, ...(!q ? { receipt_only: true } : {}) };
     rec.campaign ??= r.campaignId;
-    if (rec.whop_receipt?.receipt_id === r.id && rec.whop_receipt?.status === r.status && rec.whop_receipt?.review_status === r.reviewStatus
+    const wasDeleted = Boolean(rec.deleted_on_cr);
+    if (wasDeleted) delete rec.deleted_on_cr;
+    if (!wasDeleted && rec.whop_receipt?.receipt_id === r.id && rec.whop_receipt?.status === r.status && rec.whop_receipt?.review_status === r.reviewStatus
       && rec.whop_receipt?.author_channel_id === post.authorId && !rec.error) continue;
     if (rec.error) rec.previous_error = rec.error;
     delete rec.error;
@@ -396,6 +402,27 @@ export function reconcileReceipts(queue, state, rows) {
     rec.whop_receipt = { receipt_id: r.id, campaign_id: r.campaignId, post_url: r.socialMediaPost.postUrl,
       author_channel_id: r.socialMediaPost.authorId, submitted_at: r.createdAt, status: r.status, review_status: r.reviewStatus };
     changed++;
+  }
+  if (pruneAccounts.length && rows.length >= 10) {
+    const pruneSet = new Set(pruneAccounts);
+    const cutoff = Date.now() - 10 * 60e3;
+    for (const [vid, rec] of Object.entries(state)) {
+      if (vid.startsWith('_') || !rec || typeof rec !== 'object' || !rec.submitted || rec.deleted_on_cr) continue;
+      const q = queue[vid];
+      const acct = crAccountFor({
+        cr_account: q?.cr_account || rec.cr_account,
+        channel: q?.channel || q?.source_channel || rec.source_channel,
+        campaign: rec.campaign || q?.campaign,
+      });
+      if (!pruneSet.has(acct)) continue;
+      const subMs = Date.parse(rec.submitted);
+      if (Number.isFinite(subMs) && subMs > cutoff) continue;
+      const stillLive = (rec.whop_receipt?.receipt_id && liveReceiptIds.has(rec.whop_receipt.receipt_id)) || liveVids.has(vid);
+      if (!stillLive) {
+        rec.deleted_on_cr = iso(Date.now());
+        changed++;
+      }
+    }
   }
   return changed;
 }
@@ -1101,7 +1128,11 @@ async function main() {
       }
     }
     io.receiptByVid = new Map(rows.filter(r => r.socialMediaPost?.postId).map(r => [r.socialMediaPost.postId, r]));
-    if (!dry && !io.receiptsDegraded) { const n = reconcileReceipts(queue, state, rows); if (n) { io.save(); io.log(`reconciled ${n} existing submission receipts`); } }
+    if (!dry && !io.receiptsDegraded) {
+      const prunedAccounts = ['ronthegoat', ...Object.keys(CR_ENV).filter(a => a !== 'ronthegoat' && (process.env[CR_ENV[a]] || '').trim() && !io.whopByAccount?.[a])];
+      const n = reconcileReceipts(queue, state, rows, { pruneAccounts: prunedAccounts });
+      if (n) { io.save(); io.log(`reconciled ${n} existing submission receipts`); }
+    }
     else if (!io.receiptsDegraded) io.log(`receipt reconciliation readable: ${rows.length} records`);
   } catch (e) {
     io.log(e.message);
