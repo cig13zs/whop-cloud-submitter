@@ -211,8 +211,8 @@ ffca3029726b watching
 bb6a5e114a89 submitted
 ad9b0e56aafe submitted
 b7fa62f62000 submitted
-64c2097fe72c pending, retried next run
-ef7ed569fd49 pending, retried next run
+64c2097fe72c watching
+ef7ed569fd49 watching
 26f57e7b90b0 submitted
 728c790bfc66 watching
 06927587804d submitted
