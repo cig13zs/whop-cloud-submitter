@@ -660,32 +660,42 @@ export function socialEntry(url) {
 // Can this campaign take one more submit? Looked up once per campaign per run. A failed lookup counts as closed:
 // holding costs one 15-minute run, while publishing into a paused campaign loses the clip (AftPinWeR88, TV Pilot #3
 // paused, one bad lookup on 2026-10-14 12:15Z published it after 12 days held).
-async function open(campaign, state, io) {
+const recordAccount = (vid, r, queue = {}) => crAccountFor({
+  cr_account: queue[vid]?.cr_account || r?.cr_account,
+  channel: queue[vid]?.channel || queue[vid]?.source_channel || r?.source_channel || r?.whop_receipt?.author_channel_id,
+  campaign: r?.campaign || queue[vid]?.campaign,
+});
+
+async function open(campaign, state, io, account = 'ronthegoat', queue = {}) {
   io.caps ??= {};
-  if (!(campaign in io.caps)) {
+  const capKey = `${account}:${campaign}`;
+  if (!(capKey in io.caps)) {
     let limit;
-    try { limit = await net.cap(campaign); } catch (e) { io.log(`cap lookup ${campaign} failed (${e.message}): holding its clips, retry next run`); return io.caps[campaign] = false; }
-    const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted && !r.deleted_on_cr).length;
-    io.caps[campaign] = limit == null || used < limit;
-    if (!io.caps[campaign]) io.log(`holding ${campaign} clips private: campaign paused or at its cap (${used}/${limit})`);
+    try { limit = await net.cap(campaign); } catch (e) { io.log(`cap lookup ${campaign} failed (${e.message}): holding its clips, retry next run`); return io.caps[capKey] = false; }
+    const used = (account === 'ronthegoat' ? (USED_BEFORE[campaign] || 0) : 0)
+      + Object.entries(state).filter(([vid, r]) => !vid.startsWith('_') && r && r.campaign === campaign && r.submitted && !r.deleted_on_cr && recordAccount(vid, r, queue) === account).length;
+    io.caps[capKey] = limit == null || used < limit;
+    if (!io.caps[capKey]) io.log(`holding ${campaign} (${account}) clips private: campaign paused or at its cap (${used}/${limit})`);
   }
-  return io.caps[campaign];
+  return io.caps[capKey];
 }
 
 // Is this campaign dead (paused / out of budget / refunded / per-user cap reached)? A public clip on a dead campaign can
 // never be submitted, so a miss there is a soft warning, not a CI failure (7 dead-campaign publics burned CI after PR #7,
 // run 41015646131). A failed lookup is NOT dead: unknown stays a hard fail. Looked up once per campaign per run.
-async function dead(campaign, state, io) {
+async function dead(campaign, state, io, account = 'ronthegoat', queue = {}) {
   if (!campaign) return false;
   io.dead ??= {};
-  if (!(campaign in io.dead)) {
+  const deadKey = `${account}:${campaign}`;
+  if (!(deadKey in io.dead)) {
     try {
       const limit = await net.cap(campaign);
-      const used = (USED_BEFORE[campaign] || 0) + Object.values(state).filter(r => r.campaign === campaign && r.submitted && !r.deleted_on_cr).length;
-      io.dead[campaign] = limit === 0 || (limit != null && used >= limit);
-    } catch (e) { io.log(`dead-campaign lookup ${campaign} failed (${e.message}): treating as live`); io.dead[campaign] = false; }
+      const used = (account === 'ronthegoat' ? (USED_BEFORE[campaign] || 0) : 0)
+        + Object.entries(state).filter(([vid, r]) => !vid.startsWith('_') && r && r.campaign === campaign && r.submitted && !r.deleted_on_cr && recordAccount(vid, r, queue) === account).length;
+      io.dead[deadKey] = limit === 0 || (limit != null && used >= limit);
+    } catch (e) { io.log(`dead-campaign lookup ${campaign} failed (${e.message}): treating as live`); io.dead[deadKey] = false; }
   }
-  return io.dead[campaign];
+  return io.dead[deadKey];
 }
 const deadWarn = (io, vid, campaign, what) => { const m = `dead campaign: ${what} ${tag(vid)} on paused/out-of-budget campaign ${campaign}; cannot be submitted (warning only)`; io.log(`WARNING: ${m}`); io.fatal.push(m); };
 
@@ -831,9 +841,9 @@ export async function candidates(queue, state, now, io) {
         && Number.isFinite(postingTime(r)) && manilaDay(postingTime(r)) === manilaDay(now)).length >= rule.max_posts_per_manila_day) continue;
       // A paused or capped campaign can't take the submit, so publishing would burn the clip's 30-minute window for
       // nothing (TIyZahZmFZE, TV Pilot #1 paused, 2026-10-02). Keep it private until the campaign reopens.
-      if (!(await open(q.campaign, state, io))) continue;
-      // Never make a clip public that can't be submitted: check the Whop session once per account per run before publishing.
       const account = crAccountFor({ ...q, channel: q.channel || q.source_channel, campaign: q.campaign });
+      if (!(await open(q.campaign, state, io, account, queue))) continue;
+      // Never make a clip public that can't be submitted: check the Whop session once per account per run before publishing.
       const whop = await checkWhopAccount(io, account);
       if (whop !== 'ok') {
         const prefix = account === 'ronthegoat' ? 'whop session:' : `whop session (${account}):`;
@@ -893,7 +903,8 @@ export async function candidates(queue, state, now, io) {
     if (now - since <= PUBLIC_SUBMIT_WINDOW) { io.log(`unregistered public ${vid} (${Math.floor((now - since) / 60e3)} min): submitting under its channel's only campaign`); out.set(vid, [rec.campaign, since]); continue; }
     rec.public_unsubmitted_alert = iso(now);
     io.save();
-    if (await dead(rec.campaign, state, io)) { deadWarn(io, vid, rec.campaign, 'unregistered public'); continue; }
+    const recAcct = recordAccount(vid, rec, queue);
+    if (await dead(rec.campaign, state, io, recAcct, queue)) { deadWarn(io, vid, rec.campaign, 'unregistered public'); continue; }
     io.log(`WARNING: unregistered public ${vid} is past ${PUBLIC_SUBMIT_WINDOW / 60e3} min without a receipt`);
     io.fatal.push(`PUBLIC-UNSUBMITTED ${vid} [${tag(vid)}]: unregistered public upload past ${PUBLIC_SUBMIT_WINDOW / 60e3} min without a submission receipt`);
   }
@@ -902,15 +913,26 @@ export async function candidates(queue, state, now, io) {
 
 export async function plan(queue, state, now, io) {
   const used = {}, todo = [];
-  for (const r of Object.values(state)) if (r.submitted && !r.deleted_on_cr) used[r.campaign] = (used[r.campaign] || 0) + 1;
+  for (const [vid, r] of Object.entries(state)) {
+    if (vid.startsWith('_') || !r || !r.submitted || r.deleted_on_cr) continue;
+    const k = `${recordAccount(vid, r, queue)}:${r.campaign}`;
+    used[k] = (used[k] || 0) + 1;
+  }
   const found = [...(await candidates(queue, state, now, io))].sort((a, b) => a[1][1] - b[1][1]);
   for (const [vid, [campaign, since]] of found) {
     if (state[vid]?.submitted || state[vid]?.submission_terminal) continue;
     let limit;
     try { limit = await net.cap(campaign); } catch (e) { io.log(`skip ${vid}: cap lookup failed (${e.message}), retry next run`); continue; }
-    const n = (USED_BEFORE[campaign] || 0) + (used[campaign] || 0);
-    if (limit != null && n >= limit) { io.log(`skip ${vid}: ${campaign} is at its cap (${n}/${limit})`); continue; }
-    used[campaign] = (used[campaign] || 0) + 1;
+    const q = queue[vid], s = state[vid];
+    const acct = crAccountFor({
+      cr_account: q?.cr_account || s?.cr_account,
+      channel: q?.channel || q?.source_channel || s?.source_channel,
+      campaign,
+    });
+    const k = `${acct}:${campaign}`;
+    const n = (acct === 'ronthegoat' ? (USED_BEFORE[campaign] || 0) : 0) + (used[k] || 0);
+    if (limit != null && n >= limit) { io.log(`skip ${vid}: ${campaign} (${acct}) is at its cap (${n}/${limit})`); continue; }
+    used[k] = (used[k] || 0) + 1;
     todo.push([vid, campaign, since]);
   }
   return todo;
@@ -937,7 +959,7 @@ async function submitClip(queue, state, now, io, vid, campaign, since) {
   if (res.stage === 'refused' && /SUBMISSIONS_ON_HOLD|reached this campaign.?s post limit/i.test(res.error || '')) { rec.submission_terminal = /SUBMISSIONS_ON_HOLD/.test(res.error || '') ? 'campaign closed submissions' : 'campaign creator post limit reached'; io.log(`${vid}: ${rec.submission_terminal}; not retried`); }
   // Auto-submit of a public monitor / unregistered clip failed: hard fail (exit 1) so it is emailed while there is time.
   else if (res.stage !== 'submitted' && (queue[vid]?.mode === 'monitor' || (!queue[vid] && rec.unmapped_public_at))) {
-    if (await dead(campaign, state, io)) deadWarn(io, vid, campaign, 'auto-submit failed for public clip');
+    if (await dead(campaign, state, io, account, queue)) deadWarn(io, vid, campaign, 'auto-submit failed for public clip');
     else io.fatal.push(`PUBLIC-UNSUBMITTED ${vid}: auto-submit failed (${res.stage})`);
   }
   if (res.stage === 'refused' && /within 30 minutes|past (?:that |the )?window/i.test(res.error || '')) {
@@ -987,7 +1009,8 @@ export async function igPass(queue, state, now, io) {
     const at = slot(q.at);
     if (!Number.isFinite(at)) { io.fatal.push(`${key}: invalid slot`); continue; }
     try {
-      if (!rec.container && !rec.published && now >= at - 40 * 60e3 && now <= at + 6 * 60 * 60e3 && await open(q.campaign, state, io)) {
+      const igAcct = crAccountFor({ ...q, campaign: q.campaign });
+      if (!rec.container && !rec.published && now >= at - 40 * 60e3 && now <= at + 6 * 60 * 60e3 && await open(q.campaign, state, io, igAcct, queue)) {
         if (io.dry) io.log(`would stage ${key} (${q.asset}, slot ${q.at})`);
         else {
           const container = await net.ig.create(id, q.caption, await net.ig.link(q.asset));
@@ -999,8 +1022,8 @@ export async function igPass(queue, state, now, io) {
         }
       }
       if (!rec.published && (rec.container || io.dry && now <= at + 6 * 60 * 60e3) && now >= at) {
-        if (!(await open(q.campaign, state, io))) continue;
-        const account = crAccountFor({ ...q, campaign: q.campaign });
+        if (!(await open(q.campaign, state, io, igAcct, queue))) continue;
+        const account = igAcct;
         const whop = await checkWhopAccount(io, account);
         if (whop !== 'ok') {
           const prefix = account === 'ronthegoat' ? 'whop session:' : `whop session (${account}):`;
@@ -1049,7 +1072,7 @@ export async function igPass(queue, state, now, io) {
         io.log(`${key} -> ${q.campaign}: ${res.stage}${res.note ? ` (${res.note})` : ''}${res.error ? ` ${redactIG(res.error)}` : ''}`);
         if (res.stage === 'submitted') { rec.submitted = iso(now); delete rec.error; if (res.note) rec.note = res.note; }
         else { rec.error = redactIG(`${res.stage}: ${res.error || ''}`.trim()); if (['unauthorized', 'blocked'].includes(res.stage)) io.fatal.push(`${key}: ${rec.error}`); }
-        delete io.caps?.[q.campaign]; // subsequent entries must see this run's new submission count
+        delete io.caps?.[`${account}:${q.campaign}`]; // subsequent entries must see this run's new submission count
         io.save();
         if (!rec.asset_deleted) {
           try { await net.ig.deleteAsset(q.asset); rec.asset_deleted = true; io.save(); }

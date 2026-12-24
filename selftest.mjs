@@ -1318,4 +1318,33 @@ await test('multi-account CR safety guard: missing WHOP_CR_COOKIE_LRNSDC NEVER f
   }
 });
 
+await test('per-account campaign cap isolation: ronthegoat at cap on shared campaign does not block lrnsdc', async () => {
+  const SHARED = '664cc1b4-a1a3-41a1-b981-b7c1f869a03e';
+  const CR2_CH = 'UCMGFdGgmkJphvrYIlXbyJ6A';
+  const prevCap = net.cap;
+  const prevLrn = process.env.WHOP_CR_COOKIE_LRNSDC;
+  process.env.WHOP_CR_COOKIE_LRNSDC = '__Host-cr-session=fake-lrn; __Host-cr-whop-id=fake-lrn';
+  CR_ACCOUNTS[CR2_CH] = 'lrnsdc';
+  CHANNEL_MAP[CR2_CH] = SHARED;
+  net.cap = async () => 2;
+  try {
+    const state = {
+      ron1: { campaign: SHARED, source_channel: 'UCron', submitted: '2026-10-01T00:00:00Z' },
+      ron2: { campaign: SHARED, source_channel: 'UCron', submitted: '2026-10-01T01:00:00Z' },
+      ron3: { campaign: SHARED, source_channel: 'UCron', unmapped_public_at: '2026-10-01T03:55:00Z' },
+      lrn1: { campaign: SHARED, source_channel: CR2_CH, unmapped_public_at: '2026-10-01T03:56:00Z' },
+    };
+    const r = await run({}, state);
+    assert.ok(!state.ron3.submitted, 'ronthegoat clip must stay capped at 2/2');
+    assert.ok(state.lrn1.submitted, 'lrnsdc clip on same campaign must submit independently (0/2 -> 1/2)');
+    assert.equal(r.fatal.length, 0);
+  } finally {
+    net.cap = prevCap;
+    if (prevLrn === undefined) delete process.env.WHOP_CR_COOKIE_LRNSDC;
+    else process.env.WHOP_CR_COOKIE_LRNSDC = prevLrn;
+    delete CR_ACCOUNTS[CR2_CH];
+    delete CHANNEL_MAP[CR2_CH];
+  }
+});
+
 console.log(`selftest ok: ${cases} cases`);
