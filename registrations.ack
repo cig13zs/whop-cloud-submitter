@@ -214,7 +214,7 @@ b7fa62f62000 submitted
 64c2097fe72c watching
 ef7ed569fd49 watching
 26f57e7b90b0 submitted
-728c790bfc66 pending, retried next run
+728c790bfc66 watching
 06927587804d submitted
 d5f28403db8b submitted
 5139344f76d7 submitted
