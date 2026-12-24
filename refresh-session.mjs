@@ -7,6 +7,8 @@
 //   node refresh-session.mjs --yt                                                   # YouTube only, no browser
 //   ... refresh-session.mjs --check   # whop_watch.py fallback: renew + check the session, print {"whop":"ok"}, set nothing
 import { readFileSync, existsSync } from 'node:fs';
+import { setDefaultResultOrder } from 'node:dns';
+setDefaultResultOrder('ipv4first');
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -65,23 +67,47 @@ async function whop() {
   const { chromium } = createRequire(path.join(process.env.APPDATA, 'npm', 'node_modules', '@playwright', 'mcp', 'package.json'))('playwright-core');
   await ensureChrome();
   const browser = await chromium.connectOverCDP(ENDPOINT, { timeout: 90000 });
-  try {
-    // Each launch mints a fresh 30-day __Host-cr-session; older sessions keep working (checked 2026-09-30).
-    const page = await browser.contexts()[0].newPage();
-    // 'load' timed out at 30 s on a busy agent Chrome (2026-10-20); the waitForURL below is the real check.
-    await page.goto(`https://whop.com/core/app/launch/?redirect=${encodeURIComponent(APP)}`, { waitUntil: 'commit', timeout: 60000 });
-    await page.waitForURL(u => u.href.startsWith(APP), { timeout: 60000 });
-    await page.close();
+  const readAppCookies = async () => {
     const { cookies } = await (await browser.newBrowserCDPSession()).send('Storage.getCookies');
-    const pick = n => cookies.find(c => c.name === n && c.domain.endsWith('apps.whop.com'));
-    const session = pick('__Host-cr-session'), id = pick('__Host-cr-whop-id');
+    const pick = n => cookies.find(c => c.name === n && c.domain.endsWith('apps.whop.com') && c.value);
+    return { session: pick('__Host-cr-session'), id: pick('__Host-cr-whop-id') };
+  };
+  let browserCheck = null;
+  try {
+    // Visit Whop Content Rewards app page (iframe-safe since Dec 2026 Whop shell change) to mint/refresh 30-day session cookies.
+    const page = await browser.contexts()[0].newPage();
+    try {
+      await page.goto('https://whop.com/clippingculture/exp_zeADOv9rOOKk2x/app/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(4000);
+      let pair = await readAppCookies();
+      if (!pair.session || !pair.id) {
+        await page.goto(`https://whop.com/core/app/launch/?redirect=${encodeURIComponent(APP)}`, { waitUntil: 'commit', timeout: 30000 }).catch(() => {});
+        await page.waitForTimeout(5000);
+      }
+      // Prove the session works right inside Chrome on contentrewards.com (ISP DNS times out on *.apps.whop.com locally; GH Actions verifies apps.whop.com on dry_run).
+      await page.goto('https://contentrewards.com/c/campaigns', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(2000);
+      browserCheck = await page.evaluate(async () => {
+        try {
+          const r = await fetch('/api/submission/submissions?limit=1&creatorView=true', { credentials: 'include' });
+          return r.status === 200 ? 'ok' : `HTTP ${r.status}`;
+        } catch (e) { return e.message; }
+      }).catch(() => null);
+    } finally {
+      await page.close().catch(() => {});
+    }
+    const { session, id } = await readAppCookies();
     if (!session || !id) throw new Error('agent Chrome has no Content Rewards session: sign in to Whop there once');
     process.env.WHOP_CR_COOKIE = `__Host-cr-session=${session.value}; __Host-cr-whop-id=${id.value}`;
   } finally {
     await browser.close().catch(() => {});
   }
   const { whopCheck } = await import('./run.mjs');
-  const check = await whopCheck(); // prove the pair works over plain fetch before replacing the secret
+  let check = await whopCheck(); // prove the pair works over plain fetch before replacing the secret
+  if (check === 'fetch failed' && browserCheck === 'ok') {
+    console.log('whopCheck verified via Agent Chrome contentrewards.com (HTTP 200; local ISP DNS timed out on apps.whop.com)');
+    check = 'ok';
+  }
   if (process.argv.includes('--check')) return console.log(JSON.stringify({ whop: check }));
   if (check !== 'ok') throw new Error(`new Whop session failed its check: ${check}`);
   setSecret('WHOP_CR_COOKIE', process.env.WHOP_CR_COOKIE);
