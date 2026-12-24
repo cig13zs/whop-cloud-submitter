@@ -206,7 +206,7 @@ de6c6f9ebf58 submitted
 09f92b007a17 submitted
 7da181e65b57 submitted
 cee004ece836 submitted
-ffca3029726b pending, retried next run
+ffca3029726b watching
 59338cbad9c2 submitted
 bb6a5e114a89 submitted
 ad9b0e56aafe submitted
