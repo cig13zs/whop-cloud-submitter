@@ -10,8 +10,8 @@ ca0a88d6a1a6 submitted
 5281c2f5928b submitted
 d9463e163c71 submitted
 e1cbcf777167 submitted
-9f6a311a326a pending, retried next run
-fb312f004735 pending, retried next run
+9f6a311a326a watching
+fb312f004735 watching
 f020962e18dc submitted
 742a55b62806 submitted
 9f27fced2ba5 submitted
